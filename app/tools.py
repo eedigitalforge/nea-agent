@@ -43,6 +43,25 @@ MAX_OFFERED_DIA = 24
 OFFER_PER_DAY = 3
 OFFER_DAYS = 5
 
+# Kora: la cita no se reserva ni se mueve sin el nombre y apellido del
+# cliente. Va en la MISMA llamada (no en una herramienta aparte que el modelo
+# puede saltarse) y el CRM lo guarda como nombre del contacto: es el que el
+# barbero ve en Citas. Ver `_nombre_cliente` y PUT /api/bot/ficha del CRM.
+_NOMBRE_SCHEMA: dict[str, Any] = {
+    "type": "string",
+    "description": (
+        "Nombre y apellido del cliente, tal como él los escribió en ESTA "
+        "conversación. Si todavía no te los dio, pídeselos antes de reservar; "
+        "nunca uses el nombre de su perfil de WhatsApp ni lo inventes."
+    ),
+}
+
+
+def _nombre_cliente(args: dict[str, Any]) -> str | None:
+    nombre = " ".join(str(args.get("nombre") or "").split())
+    return nombre or None
+
+
 TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
         "type": "function",
@@ -55,6 +74,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
             "parameters": {
                 "type": "object",
                 "properties": {
+                    "nombre": _NOMBRE_SCHEMA,
                     "rubro": {"type": "string"},
                     "rol": {
                         "type": "string",
@@ -128,8 +148,9 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                             "en vez de reservar."
                         ),
                     },
+                    "nombre": _NOMBRE_SCHEMA,
                 },
-                "required": ["start_utc", "dia_confirmado"],
+                "required": ["start_utc", "dia_confirmado", "nombre"],
             },
         },
     },
@@ -153,8 +174,9 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                         "type": "string",
                         "description": "Lo que el lead escribió para aceptar ESE día",
                     },
+                    "nombre": _NOMBRE_SCHEMA,
                 },
-                "required": ["start_utc", "dia_confirmado"],
+                "required": ["start_utc", "dia_confirmado", "nombre"],
             },
         },
     },
@@ -747,10 +769,12 @@ class ToolRuntime:
             "link_pending": link_pending,
             "reminder_consent": bool(result.get("reminderConsent", False)),
         }
+        ficha_cita: dict[str, Any] = {"calificado": True, "resultado": "agendo"}
+        nombre = _nombre_cliente(args)
+        if nombre:
+            ficha_cita["nombre"] = nombre
         try:
-            await self._ctx.crm.put_ficha(
-                self._crm_conv_id, {"calificado": True, "resultado": "agendo"}
-            )
+            await self._ctx.crm.put_ficha(self._crm_conv_id, ficha_cita)
         except CrmError as exc:  # best-effort: la cita ya existe
             logger.warning("tools: no pude actualizar ficha tras booking: %s", exc)
         return {
@@ -828,6 +852,12 @@ class ToolRuntime:
             raise
         await self._ctx.store.clear_offered_slots(self._conv.id)
         self.booked = True
+        nombre = _nombre_cliente(args)
+        if nombre:
+            try:
+                await self._ctx.crm.put_ficha(self._crm_conv_id, {"nombre": nombre})
+            except CrmError as exc:  # best-effort: la cita ya se movió
+                logger.warning("tools: no pude guardar el nombre tras mover: %s", exc)
         return {
             "ok": True,
             "label": chosen.label or result.get("label"),
