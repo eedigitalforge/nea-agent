@@ -650,7 +650,13 @@ async def run_turn(
         ]
 
     # --- LLM con tools ----------------------------------------------------
-    runtime = ToolRuntime(ctx, conv, str(crm_conv_id), profile=profile)
+    runtime = ToolRuntime(
+        ctx,
+        conv,
+        str(crm_conv_id),
+        profile=profile,
+        textos_cliente=[m.content for m in history if m.role == "user"],
+    )
     try:
         final_text = await _tool_loop(ctx, messages, runtime)
     except LlmExhausted as exc:

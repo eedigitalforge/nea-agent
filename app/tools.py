@@ -14,6 +14,7 @@ nunca tumba el turno.
 from __future__ import annotations
 
 import logging
+import unicodedata
 from datetime import date, datetime, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -60,6 +61,26 @@ _NOMBRE_SCHEMA: dict[str, Any] = {
 def _nombre_cliente(args: dict[str, Any]) -> str | None:
     nombre = " ".join(str(args.get("nombre") or "").split())
     return nombre or None
+
+
+def _plano(texto: str) -> str:
+    sin = unicodedata.normalize("NFKD", texto.lower())
+    letras = "".join(c if c.isalnum() else " " for c in sin if not unicodedata.combining(c))
+    return " ".join(letras.split())
+
+
+def _nombre_dicho(nombre: str | None, textos: list[str]) -> bool:
+    """¿El cliente escribió ESE nombre en esta conversación?
+
+    Cada palabra del nombre (de 2 letras o más) tiene que aparecer en lo que
+    el cliente escribió. Así el modelo no puede reservar con el nombre del
+    perfil de WhatsApp ni con uno que recuerde de antes del /reset.
+    """
+    if not nombre:
+        return False
+    dicho = " " + " ".join(_plano(t or "") for t in textos) + " "
+    palabras = [p for p in _plano(nombre).split() if len(p) >= 2]
+    return bool(palabras) and all(f" {p} " in dicho for p in palabras)
 
 
 TOOL_SCHEMAS: list[dict[str, Any]] = [
@@ -176,7 +197,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                     },
                     "nombre": _NOMBRE_SCHEMA,
                 },
-                "required": ["start_utc", "dia_confirmado", "nombre"],
+                "required": ["start_utc", "dia_confirmado"],
             },
         },
     },
@@ -402,17 +423,29 @@ class ToolRuntime:
         conv: Conversation,
         crm_conversation_id: str,
         profile: BusinessProfile | None = None,
+        textos_cliente: list[str] | None = None,
     ) -> None:
         self._ctx = ctx
         self._conv = conv
         self._crm_conv_id = crm_conversation_id
         self._profile = profile or BusinessProfile()
+        # Kora: lo que escribió el cliente en esta conversación (desde el
+        # último /reset). Sirve para exigir que el nombre lo haya dicho él.
+        # None = quien construye el runtime no pasó la conversación (pruebas
+        # viejas, usos internos): la regla del nombre no aplica. turn.py
+        # SIEMPRE la pasa, así que en producción aplica siempre.
+        self._textos_cliente = None if textos_cliente is None else list(textos_cliente)
         # Efectos observables por turn.py:
         self.handoff_reason: str | None = None  # se ejecuta DESPUÉS de la despedida
         self.booked = False
         self.booking_confirmation: dict[str, Any] | None = None
         self.routed_out = False
         self.proposed = False
+
+    def _nombre_valido(self, nombre: str | None) -> bool:
+        if self._textos_cliente is None:
+            return bool(nombre)
+        return _nombre_dicho(nombre, self._textos_cliente)
 
     async def execute(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         try:
@@ -451,6 +484,9 @@ class ToolRuntime:
     async def _update_ficha(self, args: dict[str, Any]) -> dict[str, Any]:
         # Tolera el drift del LLM: manda lo que haya, el CRM normaliza flojo.
         ficha = {k: v for k, v in args.items() if v is not None}
+        # Kora: el nombre solo se guarda si el cliente lo escribió.
+        if "nombre" in ficha and not self._nombre_valido(_nombre_cliente(ficha)):
+            ficha.pop("nombre")
         if not ficha:
             return {"ok": True, "nota": "sin campos nuevos"}
         await self._ctx.crm.put_ficha(self._crm_conv_id, ficha)
@@ -733,6 +769,19 @@ class ToolRuntime:
         }
 
     async def _book_session(self, args: dict[str, Any]) -> dict[str, Any]:
+        # Kora: sin el nombre y apellido que el cliente escribió, no se
+        # reserva. El horario sigue ofrecido: se reserva cuando lo dé.
+        if self._textos_cliente is not None and not self._nombre_valido(_nombre_cliente(args)):
+            return {
+                "ok": False,
+                "error": "falta_nombre",
+                "detalle": (
+                    "Todavía no reservé. Antes pídele al cliente su nombre y "
+                    "apellido (no uses el de su perfil ni uno que ya tuvieras). "
+                    "Cuando te lo escriba, vuelve a llamar book_session con el "
+                    "mismo start_utc y ese nombre."
+                ),
+            }
         chosen, error = await self._resolve_offered(args, "book_session")
         if error is not None or chosen is None:
             return error or {"ok": False, "error": "slot_no_ofrecido"}
@@ -853,7 +902,7 @@ class ToolRuntime:
         await self._ctx.store.clear_offered_slots(self._conv.id)
         self.booked = True
         nombre = _nombre_cliente(args)
-        if nombre:
+        if nombre and self._nombre_valido(nombre):
             try:
                 await self._ctx.crm.put_ficha(self._crm_conv_id, {"nombre": nombre})
             except CrmError as exc:  # best-effort: la cita ya se movió
