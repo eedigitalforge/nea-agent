@@ -403,6 +403,26 @@ class CrmClient:
         data: dict[str, Any] = resp.json()
         return data
 
+    async def cancelar_cita(self, conversation_id: str, confirmacion: str) -> dict[str, Any]:
+        """Kora: cancela la PRÓXIMA cita activa del lead, cuando él lo pide.
+
+        Mismos 404 que mover: con sobre de error = no hay cita que cancelar;
+        vacío = este CRM no tiene agenda.
+        """
+        resp = await self._request(
+            "DELETE",
+            "/api/bot/bookings",
+            json={"conversationId": conversation_id, "confirmacion": confirmacion},
+        )
+        if resp.status_code == 404:
+            if not _agenda_apagada(resp):
+                raise CrmConflict("no_booking", _payload(resp))
+            raise AgendaUnavailable("este CRM no tiene el motor de agenda encendido")
+        if resp.status_code != 200:
+            raise CrmError(f"cancelar devolvió {resp.status_code}")
+        data: dict[str, Any] = resp.json()
+        return data
+
     async def post_typing(self, conversation_id: str) -> None:
         """Marca leído + "escribiendo…" (007). Best-effort: sin reintentos."""
         resp = await self._request(

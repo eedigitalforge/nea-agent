@@ -204,6 +204,32 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
+            "name": "cancel_booking",
+            "description": (
+                "Cancela la PRÓXIMA cita activa del cliente en cuanto él pida "
+                "cancelarla o diga que no podrá ir: no le pidas confirmación "
+                "extra. No es handoff: después sigues atendiendo y le ofreces "
+                "agendar otra fecha."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "confirmacion": {
+                        "type": "string",
+                        "description": (
+                            "Lo que el cliente escribió para pedir la cancelación "
+                            "(«quiero cancelar», «no voy a poder ir»…). Si no puedes "
+                            "citarlo, no la pidió: no canceles."
+                        ),
+                    },
+                },
+                "required": ["confirmacion"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "route_out",
             "description": (
                 "Marca al lead como no calificado (hoy). Después despídete con "
@@ -256,7 +282,7 @@ AGENDA_V2_SCHEMAS = [
 ]
 
 # Herramientas que solo tienen sentido si el CRM agenda.
-AGENDA_TOOLS = frozenset({"propose_slots", "book_session", "reschedule_session"})
+AGENDA_TOOLS = frozenset({"propose_slots", "book_session", "reschedule_session", "cancel_booking"})
 
 
 def tool_schemas(agenda_enabled: bool = True, agenda_v2: bool = False, coordination: bool = False) -> list[dict[str, Any]]:
@@ -270,7 +296,8 @@ def tool_schemas(agenda_enabled: bool = True, agenda_v2: bool = False, coordinat
     if agenda_enabled:
         if agenda_v2:
             import copy
-            schemas = copy.deepcopy(TOOL_SCHEMAS)
+            # La v2 cancela con su propia herramienta (cancel_session).
+            schemas = [t for t in copy.deepcopy(TOOL_SCHEMAS) if t["function"]["name"] != "cancel_booking"]
             for tool in schemas:
                 if tool["function"]["name"] == "book_session":
                     params = tool["function"]["parameters"]
@@ -467,6 +494,8 @@ class ToolRuntime:
                 return await self._book_session(args)
             if name == "reschedule_session":
                 return await self._reschedule_session(args)
+            if name == "cancel_booking":
+                return await self._cancel_booking(args)
             if name == "route_out":
                 return await self._route_out()
             if name == "handoff":
@@ -866,6 +895,41 @@ class ToolRuntime:
         if data.get("reminder_consent"):
             parts.append("También quedaron activados los recordatorios que autorizaste.")
         return "\n\n".join(parts)
+
+    async def _cancel_booking(self, args: dict[str, Any]) -> dict[str, Any]:
+        confirmacion = " ".join(str(args.get("confirmacion") or "").split())
+        if not confirmacion:
+            return {
+                "ok": False,
+                "error": "falta_confirmacion",
+                "detalle": "solo se cancela cuando el cliente lo pide; manda en confirmacion lo que escribió",
+            }
+        try:
+            result = await self._ctx.crm.cancelar_cita(self._crm_conv_id, confirmacion)
+        except AgendaUnavailable:
+            return self._sin_agenda()
+        except CrmConflict as exc:
+            if exc.code == "no_booking":
+                return {
+                    "ok": False,
+                    "error": "sin_cita",
+                    "detalle": "el cliente no tiene ninguna cita por delante; díselo y ofrécele agendar",
+                }
+            raise
+        return {
+            "ok": True,
+            "cancelada": result.get("label"),
+            "minutos_antes": result.get("minutosAntes"),
+            "instrucciones": (
+                "dile por su nombre (el que él te dio; si no lo sabes, sin "
+                "nombre) que su cita quedó cancelada, con el día y la hora. Si "
+                "las reglas del negocio piden avisar con cierta anticipación y "
+                "minutos_antes es menor que eso, recuérdale con amabilidad, en "
+                "UNA frase y sin regañar, que la próxima vez avise con esa "
+                "anticipación. Cierra preguntándole si quiere agendar para otro "
+                "día o en qué más le puedes ayudar."
+            ),
+        }
 
     async def _reschedule_session(self, args: dict[str, Any]) -> dict[str, Any]:
         chosen, error = await self._resolve_offered(args, "reschedule_session")

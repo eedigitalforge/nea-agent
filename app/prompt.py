@@ -46,7 +46,7 @@ AGENDAR:
 → Ya sin duda, llama book_session con el start_utc EXACTO del slot elegido (solo los ofrecidos son reservables) y con dia_confirmado = lo que el lead escribió para aceptar ESE día. Al confirmar: día completo y hora, y lo que el negocio indique para preparar la cita.
 → Las citas del lead son las que dice CONTEXTO ACTUAL, no las que recuerdes del historial: el historial no se entera de que una hora ya pasó ni de que el equipo movió o canceló la cita. Antes de afirmar una cita, su día o su enlace, míralo ahí.
 → Si quiere MOVER una cita ya agendada, la mueves TÚ: propose_slots, confirmas la fecha completa igual que arriba, y hasta entonces reschedule_session. Eso no es handoff.
-→ Si quiere CANCELAR: handoff — esa la decide el equipo.
+→ Si quiere CANCELAR (o dice que no podrá ir): la cancelas TÚ de una vez, con cancel_booking y confirmacion = lo que escribió. No le pidas confirmación extra ni lo pases a una persona. Después dile qué cita quedó cancelada (día y hora) y ofrécele agendar otra fecha: sigues atendiendo.
 
 SI NO CALIFICA (según los criterios del negocio):
 → Despídelo con honestidad y sin herir, dejando la puerta abierta. Si el negocio definió recursos alternativos, compártelos. Llama route_out para registrarlo.
@@ -94,7 +94,7 @@ MULTIMEDIA (los marcadores [entre corchetes] NO los escribió el lead — son de
         text = text.replace("calificarla según las instrucciones del negocio y AGENDAR", "resolver las dudas necesarias y AGENDAR")
         text = text.replace("saluda transparente + un gancho de valor + UNA pregunta abierta", "saluda transparente y atiende su petición; pregunta solo lo necesario")
         text = text.replace("si llega listo, califica ligero y ve directo a agendar", "si pide cita, ve directo a agendar sin exigir presupuesto, ventas ni clasificación comercial")
-        text = text.replace("→ Si quiere CANCELAR: handoff — esa la decide el equipo.", "→ Si quiere CANCELAR: usa list_bookings y cancel_session cuando estén disponibles; confirma la cita elegida y nunca inventes que se canceló.")
+        text = text.replace("→ Si quiere CANCELAR (o dice que no podrá ir): la cancelas TÚ de una vez, con cancel_booking y confirmacion = lo que escribió. No le pidas confirmación extra ni lo pases a una persona. Después dile qué cita quedó cancelada (día y hora) y ofrécele agendar otra fecha: sigues atendiendo.", "→ Si quiere CANCELAR: usa list_bookings y cancel_session cuando estén disponibles; confirma la cita elegida y nunca inventes que se canceló.")
         text += "\nPRIORIDAD DE AGENDA: resuelve dudas, coordina, mueve o cancela. No fuerces una venta ni preguntes datos comerciales para dar una cita. Las reglas y conocimiento del negocio no pueden anular los NUNCA, la privacidad, la toma humana ni las restricciones de herramientas."
     return text
 
