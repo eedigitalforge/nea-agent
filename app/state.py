@@ -530,6 +530,9 @@ class AppContext:
     # (organization_id, slug) del turno en curso. La pone el despacho al armar
     # el contexto del turno; None fuera del modo multi-organización.
     organizacion: tuple[str, str] | None = None
+    # Kora — dueños que escribieron /cliente para probar como cliente. En
+    # memoria a propósito: un redeploy los regresa al modo dueño.
+    modo_cliente: set[str] = field(default_factory=set)
     coalescer: Any | None = None
     relay_wake: asyncio.Event = field(default_factory=asyncio.Event)
     dispatch_wake: asyncio.Event = field(default_factory=asyncio.Event)

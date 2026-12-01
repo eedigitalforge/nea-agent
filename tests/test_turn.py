@@ -114,7 +114,7 @@ async def test_el_texto_junto_a_una_herramienta_no_se_da_por_dicho(ctx, client, 
 
     Con ese texto a la vista en la ronda siguiente, el modelo lo daba por
     enviado y contestaba relleno («¡Éxito con tus ventas! 🙌»), que era lo
-    único que le llegaba al lead. Producción, aishiagency, 18 sep 2026.
+    único que le llegaba al lead. Producción, una instalación en producción, 18 sep 2026.
     """
     routes = mock_crm_basics(respx_mock)
     ctx.llm.replies = [
@@ -141,7 +141,7 @@ async def test_el_texto_junto_a_una_herramienta_no_se_da_por_dicho(ctx, client, 
 async def test_no_repite_palabra_por_palabra_un_mensaje_ya_enviado(ctx, client, respx_mock):
     """El saludo del principio a media conversación: se le pide otra."""
     routes = mock_crm_basics(respx_mock)
-    saludo = "¡Hola Guillermo! Soy Nea, de AISHIA. Para ubicarte rápido, ¿qué servicio vendes tú?"
+    saludo = "¡Hola Guillermo! Soy Nea, de ACME. Para ubicarte rápido, ¿qué servicio vendes tú?"
     ctx.llm.replies = [LlmReply(content=saludo)]
     await client.post("/webhook", content=wa_body(text="hola", wamid="wamid.r1"))
     await asyncio.sleep(0.25)

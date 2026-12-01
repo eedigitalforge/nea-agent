@@ -34,6 +34,7 @@ from app.crm import (
     es_caida,
     _agenda_apagada,
     _booking_conflict,
+    _catalogo_rechazado,
     _conflict_code,
     _payload,
 )
@@ -349,6 +350,8 @@ class BrainsCrmClient(CrmClient):
         limit: int = 12,
         per_day: int | None = None,
         days: int | None = None,
+        service: str | None = None,
+        resource: str | None = None,
     ) -> dict[str, Any]:
         """Huecos + `query` (hasta dónde llega lo consultado), sin recortar.
 
@@ -360,8 +363,16 @@ class BrainsCrmClient(CrmClient):
         params: dict[str, Any] = {"conversationId": conversation_id}
         if date:
             params["date"] = date
+        # Agenda por recurso: solo si vienen (un CRM sin catálogo los ignora).
+        if service:
+            params["service"] = service
+        if resource:
+            params["resource"] = resource
         resp = await self._request("GET", "/api/bot/availability", params=params)
         _404_de_agenda(resp, "availability")
+        rechazo = _catalogo_rechazado(resp)
+        if rechazo is not None:
+            raise rechazo
         if resp.status_code != 200:
             raise CrmError("availability_unknown: no afirmar que el calendario está libre; reintentar o derivar")
         data = resp.json()

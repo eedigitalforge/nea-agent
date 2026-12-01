@@ -48,6 +48,10 @@ class BusinessProfile:
     greeting: str | None = None
     kb_text: str | None = None
     resources: list[dict[str, str]] = field(default_factory=list)
+    # Agenda por recurso (Vocero spec 200): la cita es EN PERSONA en el local
+    # del negocio. El CRM lo manda en `agenda.presencial` del perfil; entonces
+    # no hay enlace de reunión que dar ni que prometer.
+    presencial: bool = False
 
     @property
     def has_knowledge(self) -> bool:
@@ -66,7 +70,9 @@ def profile_from_payload(payload: dict[str, Any], default_name: str) -> Business
         for r in resources_raw
         if isinstance(r, dict) and r.get("url")
     ]
+    agenda = payload.get("agenda") if isinstance(payload.get("agenda"), dict) else {}
     return BusinessProfile(
+        presencial=agenda.get("presencial") is True,
         cloud=prof.get("cloud") is True,
         config_version=int(prof.get("configVersion") or 1),
         agent_name=str(prof.get("name") or default_name),
