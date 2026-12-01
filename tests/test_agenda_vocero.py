@@ -95,7 +95,7 @@ async def test_slot_no_ofrecido_resincroniza_con_lo_que_dice_el_crm(
     assert result["ok"] is False
     assert result["error"] == "slot_no_ofrecido"
     # Re-ofrece lo del CRM, no se queda mudo.
-    assert result["slots"][0]["label"] == "martes 21 de julio, 11:00"
+    assert result["slots"][0]["label"] == "martes 21 de julio, 11:00 a. m."
     # Y el espejo local quedó igual al del CRM.
     espejo = await ctx.store.get_offered_slots(conv.id)
     assert [s.start_utc for s in espejo] == [

@@ -96,7 +96,7 @@ async def test_con_fecha_trae_todas_las_horas_y_las_deja_reservables(
     assert route.calls[0].request.url.params["date"] == "2026-09-10"
     assert result["ok"] is True
     assert len(result["slots"]) == 16
-    assert any(s["label"].endswith("11:00") for s in result["slots"])
+    assert any(s["label"].endswith("11:00 a. m.") for s in result["slots"])
     assert "horas libres del 2026-09-10" in result["instrucciones"]
     # Las 16 son reservables: el espejo no puede recortar lo que el CRM ofreció.
     assert len(await ctx.store.get_offered_slots(conv.id)) == 16
@@ -145,6 +145,9 @@ async def test_un_dia_sin_horas_no_borra_lo_ya_ofrecido(runtime_y_ctx, respx_moc
     respx_mock.get(AVAILABILITY).mock(
         side_effect=[
             httpx.Response(200, json={"slots": _horas("2026-09-11", 3), "query": {"coveredUntil": "2026-09-15"}}),
+            # Kora: sin día pedido se consulta entero el más próximo; si no
+            # trae horas, queda el reparto (lo que el CRM tiene registrado).
+            httpx.Response(200, json={"slots": [], "query": {"date": "2026-09-11", "status": "full"}}),
             httpx.Response(200, json={"slots": [], "query": {"date": "2026-09-12", "status": "closed"}}),
         ]
     )
@@ -169,7 +172,7 @@ async def test_si_el_crm_ignora_la_fecha_dice_lo_que_ve_sin_negar_la_tarde(
     assert result["consulta_por_dia"] == "no_disponible"
     # Lo que SÍ ve de ese día, primero; sin `dayIso`, el día sale de la zona
     # del negocio (15:00 UTC = 09:00 en CDMX, el mismo día).
-    assert result["horas_que_veo_de_ese_dia"] == ["09:00", "09:30", "10:00"]
+    assert result["horas_que_veo_de_ese_dia"] == ["9:00 a. m.", "9:30 a. m.", "10:00 a. m."]
     assert [s["start_utc"][:10] for s in result["slots"]] == ["2026-09-10"] * 3 + ["2026-09-11"] * 2
     instrucciones = result["instrucciones"]
     assert "son solo ALGUNAS horas" in instrucciones
@@ -231,7 +234,7 @@ async def test_con_fecha_la_lista_de_horas_va_aparte(runtime_y_ctx, respx_mock):
         )
     )
     result = await runtime.execute("propose_slots", {"fecha": "2026-09-10"})
-    assert "11:00" in result["horas_libres"]
+    assert "11:00 a. m." in result["horas_libres"]
     assert "SÍ está libre" in result["instrucciones"]
 
 

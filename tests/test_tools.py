@@ -179,7 +179,8 @@ async def test_propose_slots_pide_reparto_por_dia_y_persiste_todos(
     )
     result = await runtime.execute("propose_slots", {})
     assert result["ok"] is True
-    assert len(result["slots"]) == 6
+    # Kora: sin día pedido no se enseñan horas, se pregunta el día.
+    assert result["pregunta_el_dia"] is True and "slots" not in result
     assert len(await ctx.store.get_offered_slots(conv.id)) == 6
     assert runtime.proposed is True
     # El reparto se le pide al CRM, no se improvisa aquí.
@@ -256,14 +257,14 @@ async def test_propose_slots_etiqueta_con_el_dia_en_palabras(
         )
     )
     result = await runtime.execute("propose_slots", {})
-    assert [s["label"] for s in result["slots"]] == [
-        "hoy viernes 7 de agosto, 10:30",
-        "lunes 10 de agosto, 09:00",
-    ]
+    # Kora: sin día pedido se le dicen los días con lugar, en palabras, y se le
+    # pregunta cuál; las horas salen hasta que diga el día.
+    assert "slots" not in result
     assert result["dias_con_agenda"] == [
-        "hoy viernes 7 de agosto",
-        "lunes 10 de agosto",
+        "Viernes, 7 de agosto",
+        "Lunes, 10 de agosto",
     ]
+    assert "«¿Para qué día te gustaría tu cita?»" in result["instrucciones"]
 
 
 async def test_reschedule_mueve_la_cita_sin_handoff(runtime_y_ctx, respx_mock):

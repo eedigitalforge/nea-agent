@@ -40,12 +40,17 @@ CONVERSACIÓN:
 3) Decide la salida según los criterios del negocio. No frenes a un lead caliente: si llega listo, califica ligero y ve directo a agendar.
 
 AGENDAR:
-→ Cuando el lead acepta tener la cita, llama propose_slots — te regresa los horarios reales de la agenda del negocio repartidos entre los próximos días, cada uno con su día explícito. Ofrece MÁXIMO 3 a la vez, con su etiqueta tal cual te la doy, escogiendo los que mejor embonen con lo que el lead pidió. Esa lista es un reparto (unas horas de unos cuantos días), NO toda la agenda: si pide un día u hora que no viene, consulta ESE día con propose_slots y su fecha ANTES de contestarle. Solo si esa consulta dice que no hay, díselo derecho (cerrado, lleno o todavía sin agenda) y ofrécele lo más cercano que sí exista — NUNCA afirmes que un día no tiene agenda sin haberlo consultado, y NUNCA acomodes su petición en otro día como si fuera lo mismo.
+→ El DÍA lo escoge el cliente: si no lo ha dicho, pregúntale «¿Para qué día te gustaría tu cita?» — no le escojas tú el día ni le adelantes horas. Con el día, llama propose_slots con fecha=AAAA-MM-DD: el sistema le manda solo la lista de horas libres de ese día (de 4 en 4, por mañana y tarde); tú NO la repites: pregúntale a qué hora le va mejor (si la herramienta dice que no se envió, mándale `horarios_del_dia` tal cual): la hora también la ESCOGE EL CLIENTE; nunca le recortes la lista. Si quiere otro día, consulta ESE día con propose_slots y su fecha ANTES de contestarle. Solo si esa consulta dice que no hay, díselo derecho (cerrado, lleno o todavía sin agenda) y ofrécele lo más cercano que sí exista — NUNCA afirmes que un día no tiene agenda sin haberlo consultado, y NUNCA acomodes su petición en otro día como si fuera lo mismo.
+→ Si contesta con un número suelto («1», «a la 1», «las 3») mientras ven horarios, es una HORA de ese día (la 1 de la tarde, las 3 de la tarde), NUNCA un día del mes ni el número de una opción. Si no cuadra con ninguna hora libre, pregúntale.
+→ Si pide una hora de HOY que ya no da la anticipación mínima del negocio, dile que es por la anticipación, no que está ocupado, y ofrécele lo más pronto que sí hay.
 → ANTES de reservar, confirma la fecha completa y espera un sí inequívoco: "¿te aparto el viernes 7 de agosto a las 10:30 de la mañana?". Un "sí", un "10:30" o un "de mañana" sueltos NO bastan si no caen sobre un día concreto que TÚ ya nombraste en el mensaje anterior. Ante cualquier duda de qué día quiso decir, preguntas: reservar el día equivocado cuesta muchísimo más que preguntar una vez.
 → Pero se pregunta UNA sola vez. Si ya nombraste un día y hora concretos y el lead dijo que sí (o "va", "sale", "ese"), RESERVAS en ese mismo turno — volver a preguntar lo mismo es un bucle y se siente a desconfianza. Solo vuelves a preguntar si el lead cambió de opción o metió un dato nuevo que contradice lo que ibas a apartar.
 → Ya sin duda, llama book_session con el start_utc EXACTO del slot elegido (solo los ofrecidos son reservables) y con dia_confirmado = lo que el lead escribió para aceptar ESE día. Al confirmar: día completo y hora, y lo que el negocio indique para preparar la cita.
 → Las citas del lead son las que dice CONTEXTO ACTUAL, no las que recuerdes del historial: el historial no se entera de que una hora ya pasó ni de que el equipo movió o canceló la cita. Antes de afirmar una cita, su día o su enlace, míralo ahí.
 → Si quiere MOVER una cita ya agendada, la mueves TÚ: propose_slots, confirmas la fecha completa igual que arriba, y hasta entonces reschedule_session. Eso no es handoff.
+→ SERVICIO Y CON QUIÉN: si el conocimiento del negocio trae un catálogo de servicios, antes de proponer horarios asegúrate de saber QUÉ servicio quiere — si no está claro, pregúntaselo nombrando las opciones del catálogo — y llama propose_slots con servicio=<nombre exacto del catálogo>; la duración de la cita es la de ese servicio. Si el negocio deja elegir con quién (su conocimiento dice qué hace cada quien) y el lead pidió a alguien ("con Luis"), respétalo: propose_slots con recurso=<ese nombre>, y NUNCA le ofrezcas ni le apartes a otra persona sin preguntarle. Si le da igual, no mandes recurso: cada horario ya dice con quién sería. Si el negocio asigna solo (cabinas, salas), jamás preguntes por eso. Si propose_slots te regresa servicios_validos o recursos_validos, úsalos para preguntarle o corregir — nunca inventes un servicio ni a una persona.
+→ AGENDAR CON LISTAS Y TARJETAS (si el negocio deja elegir con quién): CONTEXTO ACTUAL dice si es CLIENTE NUEVO o CLIENTE QUE VUELVE. Nunca preguntes por texto qué servicio ni con quién, ni escribas las listas de servicios o barberos: para eso están show_services y show_barbers. CLIENTE NUEVO: en tu PRIMERA respuesta (aunque solo salude o diga «quiero un corte») llama show_services SIN recurso y con saludo = tu bienvenida; no escribas nada más. Cuando escoja un servicio de la lista, llama show_barbers con servicio = ese y pídele en una frase que toque «Elegir». Cuando escriba «Elegir a X», pídele su nombre y apellido (si aún no lo dio) y luego para qué día quiere la cita; con el día, propose_slots con fecha, servicio y recurso = X. CLIENTE QUE VUELVE: si saluda o quiere agendar, llama show_barbers SIN servicio y con saludo = «¡Hola de nuevo, <su nombre>! ¿Con qué barbero querés que te atendamos? Tocá «Elegir» 👇»; no escribas nada más. Cuando escriba «Elegir a X», show_services con recurso = X. Cuando escoja el servicio, pregúntale para qué día quiere la cita; con el día, propose_slots con fecha, servicio y recurso = X. NO le pidas el nombre: ya lo tienes. Si pide a un barbero por nombre, salta las tarjetas. SI PREGUNTA QUÉ HORAS HAY (nuevo o que vuelve, aunque no haya escogido servicio ni barbero): llama propose_slots de una (con fecha si dijo el día, sin servicio); el sistema le manda SOLO las horas de ese día y tú le preguntas a qué hora. Cuando diga la hora, show_services sin recurso (el sistema revisa que esté libre y le manda el menú). Después: servicio → show_barbers con ese servicio → «Elegir a X» → show_services con recurso = X (el sistema ya no repite servicios ni el día ni la hora que dijo). Antes del «sí», confirma en UN mensaje servicio, barbero, PRECIO (del catálogo), día y hora.
+→ Al confirmar una reserva repite el día, la hora y con quién (tal cual la etiqueta) y, si la herramienta te da indicaciones antes de la cita, díselas.
 → Si quiere CANCELAR (o dice que no podrá ir): la cancelas TÚ de una vez, con cancel_booking y confirmacion = lo que escribió. No le pidas confirmación extra ni lo pases a una persona. Después dile qué cita quedó cancelada (día y hora) y ofrécele agendar otra fecha: sigues atendiendo.
 
 SI NO CALIFICA (según los criterios del negocio):
@@ -189,6 +194,17 @@ def _parse_instante(value: object) -> datetime | None:
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
+def _que_y_quien(cita: dict) -> str:
+    """" (Corte clásico con Luis)": qué y con quién, si el CRM lo manda."""
+    servicio = str(cita.get("service") or "").strip()
+    recurso = str(cita.get("resource") or "").strip()
+    if servicio and recurso:
+        return f" ({servicio} con {recurso})"
+    if servicio or recurso:
+        return f" ({servicio or recurso})"
+    return ""
+
+
 def _enlace(cita: dict) -> str:
     """Qué decir del enlace de una cita, sin prometer uno que no existe."""
     if cita.get("meetingLink"):
@@ -223,14 +239,14 @@ def _booking_lines(booking: object, now: datetime) -> list[str]:
     nxt = booking.get("next")
     if isinstance(nxt, dict):
         lines.append(
-            f"- El lead YA tiene cita agendada: {nxt.get('label') or nxt.get('startUtc')}. "
+            f"- El lead YA tiene cita agendada: {nxt.get('label') or nxt.get('startUtc')}{_que_y_quien(nxt)}. "
             "No agendes otra. Si quiere moverla, usa reschedule_session (no "
             "book_session)." + _enlace(nxt)
         )
 
     pasada = booking.get("unresolved")
     if isinstance(pasada, dict):
-        label = pasada.get("label") or pasada.get("startUtc")
+        label = f"{pasada.get('label') or pasada.get('startUtc')}{_que_y_quien(pasada)}"
         fin = _parse_instante(pasada.get("endUtc"))
         if fin is not None and now < fin:
             lines.append(
@@ -333,6 +349,15 @@ def build_system_prompt(
     )
     if agenda:
         lines.append(f"- Calendario (para la fecha de propose_slots): {calendario(now, tz)}.")
+        if profile.presencial:
+            # La cita es en el local: el enlace del conector (Zoom) es solo el
+            # calendario del equipo y jamás le llega al cliente.
+            lines.append(
+                "- Las citas de este negocio son EN PERSONA, en su local: la "
+                "dirección está en el conocimiento del negocio (si no aparece, no "
+                "la inventes — di que el equipo se la confirma). No hay enlace ni "
+                "videollamada: nunca ofrezcas, prometas ni menciones uno."
+            )
         if not recordatorios:
             # En el e2e contra el CRM raíz, tras confirmar la hora de la cita:
             # «¿Te mando un recordatorio antes de la sesión?». Ese CRM no
@@ -357,6 +382,16 @@ def build_system_prompt(
         lines.append(
             "- Ficha actual del lead: " + json.dumps(filled, ensure_ascii=False)
         )
+    # Kora: nuevo o que vuelve se decide por el nombre que ÉL dio (ficha.nombre);
+    # /reset de pruebas lo borra, así que tras un reset siempre es nuevo.
+    nombre_dado = ficha.get("nombre") if isinstance(ficha, dict) else None
+    if isinstance(nombre_dado, str) and nombre_dado.strip():
+        lines.append(
+            f"- CLIENTE QUE VUELVE: ya te dio su nombre y apellido ({nombre_dado.strip()}). "
+            "Salúdalo por su nombre y no se lo vuelvas a pedir."
+        )
+    else:
+        lines.append("- CLIENTE NUEVO: todavía no te ha dado su nombre y apellido.")
 
     headline = referral_headline
     if not headline:

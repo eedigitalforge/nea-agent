@@ -6,10 +6,17 @@ Endpoints:
   POST /api/bot/messages   {conversationId, text}   → 409 ai_paused|window_closed
   PUT  /api/bot/ficha      {conversationId, ficha}
   POST /api/bot/handoff    {conversationId, reason}
-  GET  /api/bot/availability?conversationId=&limit=&perDay=&days=
+  GET  /api/bot/availability?conversationId=&limit=&perDay=&days=[&service=&resource=]
                                                     → huecos repartidos por día,
                                                       REGISTRADOS como la oferta
-                                                      de esa conversación
+                                                      de esa conversación. Con
+                                                      catálogo (agenda por
+                                                      recurso) `service` es
+                                                      obligatorio: 422
+                                                      service_required |
+                                                      unknown_service |
+                                                      unknown_resource |
+                                                      resource_not_offering_service
   POST /api/bot/bookings   {conversationId, startUtc} → 409 slot_taken + slots frescos
   PATCH /api/bot/bookings  {conversationId, startUtc} → mueve la próxima cita
   GET  /api/bot/media/{mediaId}                       → binario + content-type
@@ -89,6 +96,57 @@ class SlotNotOffered(ConflictWithSlots):
 
     def __init__(self, payload: dict[str, Any] | None = None) -> None:
         super().__init__("slot_not_offered", payload)
+
+
+class CatalogoRechazado(CrmError):
+    """422 del catálogo de la agenda por recurso (spec 200 de Vocero).
+
+    El negocio agenda por servicio y por quién lo atiende (barbero, cabina), y
+    lo que se pidió no cuadra: falta el servicio, no existe, no existe el
+    recurso, o ese recurso no lo da. El CRM manda la lista de nombres VÁLIDOS
+    (`services` / `resources`): el agente los usa para preguntarle al cliente
+    en vez de inventar uno.
+    """
+
+    CODIGOS = frozenset(
+        {
+            "service_required",
+            "unknown_service",
+            "unknown_resource",
+            "resource_not_offering_service",
+        }
+    )
+
+    def __init__(
+        self,
+        code: str,
+        message: str = "",
+        services: list[str] | None = None,
+        resources: list[str] | None = None,
+    ) -> None:
+        super().__init__(code)
+        self.code = code
+        self.message = message
+        self.services = list(services or [])
+        self.resources = list(resources or [])
+
+
+def _catalogo_rechazado(response: httpx.Response) -> CatalogoRechazado | None:
+    """El 422 del catálogo, o None si es otro 422 (cuerpo inválido, fecha)."""
+    if response.status_code != 422:
+        return None
+    payload = _payload(response)
+    error = payload.get("error")
+    code = str(error.get("code") or "") if isinstance(error, dict) else ""
+    if code not in CatalogoRechazado.CODIGOS:
+        return None
+    nombres = lambda v: [str(x) for x in v] if isinstance(v, list) else []  # noqa: E731
+    return CatalogoRechazado(
+        code,
+        str(error.get("message") or "") if isinstance(error, dict) else "",
+        services=nombres(payload.get("services")),
+        resources=nombres(payload.get("resources")),
+    )
 
 
 def _payload(response: httpx.Response) -> dict[str, Any]:
@@ -304,6 +362,8 @@ class CrmClient:
         limit: int = 12,
         per_day: int | None = None,
         days: int | None = None,
+        service: str | None = None,
+        resource: str | None = None,
     ) -> dict[str, Any]:
         """Huecos + `query`: hasta dónde llega lo consultado.
 
@@ -311,6 +371,11 @@ class CrmClient:
         tiene que tratar entonces la lista como parcial. `date` lo ignora un
         CRM que no la conoce, y por eso tampoco se da por consultado ese día
         si no vuelve `query.date`.
+
+        `service`/`resource` (agenda por recurso): el servicio del catálogo y,
+        si el cliente pidió a alguien, con quién. Solo viajan si vienen: un CRM
+        sin catálogo los ignora. Un 422 del catálogo sale como
+        `CatalogoRechazado`, con los nombres válidos.
         """
         params: dict[str, Any] = {"conversationId": conversation_id, "limit": limit}
         if per_day:
@@ -319,12 +384,46 @@ class CrmClient:
             params["days"] = days
         if date:
             params["date"] = date
+        if service:
+            params["service"] = service
+        if resource:
+            params["resource"] = resource
         resp = await self._request("GET", "/api/bot/availability", params=params)
         _404_de_agenda(resp, "availability")
+        rechazo = _catalogo_rechazado(resp)
+        if rechazo is not None:
+            raise rechazo
         if resp.status_code != 200:
             raise CrmError(f"availability devolvió {resp.status_code}")
         data = resp.json()
-        return {"slots": list(data.get("slots") or []), "query": data.get("query")}
+        return {
+            "slots": list(data.get("slots") or []),
+            "query": data.get("query"),
+            # Agenda por recurso: qué servicio se consultó (con sus
+            # indicaciones), con quién, y si el cliente elige o asigna el
+            # sistema. Ausentes contra un CRM sin catálogo.
+            "service": data.get("service") if isinstance(data.get("service"), dict) else None,
+            "resource": data.get("resource"),
+            "seleccion": data.get("seleccion"),
+            # Kora: horas de anticipación mínima del negocio (para «hoy»).
+            "avisoMinimoHoras": data.get("avisoMinimoHoras"),
+        }
+
+    # --- Kora: modo dueño ------------------------------------------------
+    async def dueno_agenda(self, desde: str, hasta: str | None = None) -> dict[str, Any]:
+        """Citas y bloqueos de unos días (máx. 14), para el dueño."""
+        params = {"desde": desde, "hasta": hasta or desde}
+        resp = await self._request("GET", "/api/bot/dueno/agenda", params=params)
+        if resp.status_code != 200:
+            raise CrmConflict(_conflict_code(resp) or f"agenda_{resp.status_code}", _payload(resp))
+        return resp.json()
+
+    async def dueno_bloqueo(self, metodo: str, cuerpo: dict[str, Any]) -> dict[str, Any]:
+        """POST = bloquear una franja; DELETE = quitar los bloqueos de esa franja."""
+        resp = await self._request(metodo, "/api/bot/dueno/bloqueos", json=cuerpo)
+        if resp.status_code not in (200, 201):
+            raise CrmConflict(_conflict_code(resp) or f"bloqueo_{resp.status_code}", _payload(resp))
+        return resp.json()
 
     async def sondear_agenda(self, timeout: float | None = None) -> bool | None:
         """¿Este CRM ofrece agenda? True/False, o None si no se pudo saber.
@@ -404,7 +503,7 @@ class CrmClient:
         return data
 
     async def cancelar_cita(self, conversation_id: str, confirmacion: str) -> dict[str, Any]:
-        """Kora: cancela la PRÓXIMA cita activa del lead, cuando él lo pide.
+        """Kora: cancela la PRÓXIMA cita activa del lead (con su confirmación).
 
         Mismos 404 que mover: con sobre de error = no hay cita que cancelar;
         vacío = este CRM no tiene agenda.
@@ -420,6 +519,48 @@ class CrmClient:
             raise AgendaUnavailable("este CRM no tiene el motor de agenda encendido")
         if resp.status_code != 200:
             raise CrmError(f"cancelar devolvió {resp.status_code}")
+        data: dict[str, Any] = resp.json()
+        return data
+
+    async def mostrar_barberos(
+        self, conversation_id: str, servicio: str | None = None, saludo: str | None = None
+    ) -> dict[str, Any]:
+        """Kora: manda al cliente una tarjeta por barbero (foto + «Elegir a …»).
+
+        404 con código sin_barberos = no hay a quién mostrar; 409 = la IA está
+        en pausa o la ventana cerró.
+        """
+        body: dict[str, Any] = {"conversationId": conversation_id}
+        if servicio:
+            body["servicio"] = servicio
+        if saludo:
+            body["saludo"] = saludo
+        resp = await self._request("POST", "/api/bot/barberos", json=body, timeout=45.0)
+        if resp.status_code in (404, 409):
+            raise CrmConflict(_conflict_code(resp) or "sin_barberos", _payload(resp))
+        if resp.status_code != 200:
+            raise CrmError(f"barberos devolvió {resp.status_code}")
+        data: dict[str, Any] = resp.json()
+        return data
+
+    async def mostrar_servicios(
+        self, conversation_id: str, recurso: str | None = None, saludo: str | None = None
+    ) -> dict[str, Any]:
+        """Kora: manda la lista de servicios.
+
+        Con `recurso`, la de ese barbero (precio, duración, qué incluye); sin
+        él, el menú de un cliente nuevo, también con precios.
+        """
+        body: dict[str, Any] = {"conversationId": conversation_id}
+        if recurso:
+            body["recurso"] = recurso
+        if saludo:
+            body["saludo"] = saludo
+        resp = await self._request("POST", "/api/bot/servicios", json=body, timeout=30.0)
+        if resp.status_code in (404, 409):
+            raise CrmConflict(_conflict_code(resp) or "sin_servicios", _payload(resp))
+        if resp.status_code != 200:
+            raise CrmError(f"servicios devolvió {resp.status_code}")
         data: dict[str, Any] = resp.json()
         return data
 

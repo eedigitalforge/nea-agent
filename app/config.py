@@ -73,6 +73,9 @@ class Settings(BaseSettings):
     # Perfil del negocio (capa de persona; ver app/profile.py)
     agent_name: str = "Nea"  # se usa si el CRM no define nombre
     agent_timezone: str = "America/Mexico_City"  # IANA; fechas del prompt
+    # "usted" | "tu": cómo hablan los textos FIJOS (la confirmación de cita).
+    # El modelo sigue el tono del perfil del CRM; esto es lo que no redacta él.
+    agent_trato: str = "tu"
     brief_path: str = ""  # markdown local, fallback si el CRM no tiene perfil
 
     # LLM
@@ -181,6 +184,9 @@ class Settings(BaseSettings):
     # comando quedaba muerto justo donde hace falta — para correr una ronda
     # de pruebas en vivo había que cerrarle la puerta a los leads reales.
     tester_wa_ids: str = ""  # CSV; vacía = responde a todos (Constitución V)
+    # Kora — modo dueño: estos números (CSV) no son clientes. Consultan la
+    # agenda, bloquean horarios y reciben los avisos de citas. Vacía = apagado.
+    owner_wa_ids: str = ""
     coalesce_seconds: float = 4.0
     followup_hours: float = 4.0
     # Candado de cierre (app/stall.py): cuándo Nea se despide de una
@@ -304,6 +310,11 @@ class Settings(BaseSettings):
     def allowed_identities(self) -> frozenset[str]:
         """Allowlist canonicalizada; vacía = sin restricción."""
         return self._identities(self.allowed_wa_ids)
+
+    @property
+    def owner_identities(self) -> frozenset[str]:
+        """Kora: los números del dueño (modo dueño). Vacía = apagado."""
+        return self._identities(self.owner_wa_ids)
 
     @property
     def tester_identities(self) -> frozenset[str]:

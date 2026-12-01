@@ -16,7 +16,7 @@ from datetime import timedelta
 from typing import Any, AsyncIterator
 from zoneinfo import ZoneInfo
 
-from app import media
+from app import dueno, media
 from app.agenda import agenda_vigente
 from app.config import canonical_identity
 from app.crm import CrmConflict, CrmError, CrmUnreachable
@@ -585,6 +585,22 @@ async def run_turn(
         conv.id, "user", user_text, wa_message_id=inbound[0].wa_message_id
     )
 
+    # --- Kora: modo dueño -------------------------------------------------
+    # El dueño no es un cliente: consulta su agenda y bloquea horarios.
+    if dueno.es_dueno(settings, identity):
+        # /cliente y /dueno: el dueño prueba el flujo de un cliente con su
+        # mismo número (y recibe el aviso de lo que agende).
+        cambio = dueno.cambiar_modo(ctx, identity, user_text)
+        if cambio:
+            if await _send(ctx, conv.id, str(crm_conv_id), cambio):
+                await ctx.store.add_message(conv.id, "assistant", cambio)
+            await ctx.store.update_conversation(conv.id, followup_due_at=None)
+            return
+        if not await dueno.modo_cliente_vigente(ctx, identity, conv.id):
+            await dueno.turno_dueno(ctx, conv, str(crm_conv_id), user_text, _send)
+            await ctx.store.update_conversation(conv.id, followup_due_at=None)
+            return
+
     # --- Armar mensajes para el LLM ---------------------------------------
     # ¿El CRM agenda HOY? La respuesta caduca (app/agenda.py): si venció, este
     # turno la vuelve a pedir, con timeout corto. Así encender AGENDA en el
@@ -656,6 +672,10 @@ async def run_turn(
         str(crm_conv_id),
         profile=profile,
         textos_cliente=[m.content for m in history if m.role == "user"],
+        nombre_guardado=_nombre_de_ficha(context),
+        cita_activa=((context or {}).get("booking") or {}).get("next")
+        if isinstance((context or {}).get("booking"), dict)
+        else None,
     )
     try:
         final_text = await _tool_loop(ctx, messages, runtime)
@@ -675,7 +695,7 @@ async def run_turn(
     # tiene, o escribió una nota para sí mismo. Se le pide UNA vez más; si
     # vuelve a salir mal, silencio + handoff error, igual que un LLM caído.
     previos = [m.content for m in recientes if m.role == "assistant"]
-    motivo = _respuesta_invalida(final_text, previos)
+    motivo = _respuesta_invalida(final_text, previos) or await runtime.sin_respaldo(final_text)
     if motivo is not None:
         logger.warning("turno %s: la respuesta %s — pido otra", identity, motivo)
         messages.append({"role": "assistant", "content": final_text})
@@ -684,7 +704,11 @@ async def run_turn(
             final_text = await _tool_loop(ctx, messages, runtime)
         except LlmExhausted:
             final_text = None
-        if final_text is None or _respuesta_invalida(final_text, previos):
+        if (
+            final_text is None
+            or _respuesta_invalida(final_text, previos)
+            or await runtime.sin_respaldo(final_text)
+        ):
             logger.error("turno %s: la segunda respuesta tampoco sirve — silencio + handoff error", identity)
             await _safe_handoff(ctx, str(crm_conv_id), "error", turno)
             await ctx.store.update_conversation(conv.id, phase="cerrada", followup_due_at=None)
@@ -699,6 +723,11 @@ async def run_turn(
     # WhatsApp no pinta Markdown: se convierte aquí, y lo que se guarda en el
     # historial es lo ya convertido para que el modelo no aprenda de vuelta
     # el formato que el lead ve roto (app/formato.py).
+    # Kora: lo que una herramienta ya le mandó (el saludo con la lista o con
+    # las tarjetas) entra al historial, para que el modelo sepa que ya saludó.
+    for previo in runtime.textos_enviados:
+        await ctx.store.add_message(conv.id, "assistant", previo)
+
     sent = False
     if final_text and final_text.strip():
         final_text = a_whatsapp(runtime.finalize_reply(final_text.strip()))
@@ -706,6 +735,18 @@ async def run_turn(
         sent = await _send(ctx, conv.id, str(crm_conv_id), final_text)
         if sent:
             await ctx.store.add_message(conv.id, "assistant", final_text)
+    # Kora: si canceló y el modelo no dijo nada (en vivo, 1 dic), el cliente
+    # se entera igual.
+    if not sent and runtime.cancelacion:
+        texto = f"Listo, tu cita de {runtime.cancelacion} quedó cancelada. ¿Querés agendar otra?"
+        sent = await _send(ctx, conv.id, str(crm_conv_id), texto)
+        if sent:
+            await ctx.store.add_message(conv.id, "assistant", texto)
+    # Kora: el dueño se entera de lo agendado, movido o cancelado, aunque el
+    # modelo no haya escrito nada.
+    aviso = dueno.texto_de_aviso(runtime, _nombre_de_ficha(context) or _nombre_contacto(context))
+    if aviso:
+        await dueno.avisar_al_dueno(ctx, aviso)
 
     # El handoff se ejecuta DESPUÉS de la despedida (si no, el CRM la rechaza
     # con 409 ai_paused).
@@ -967,6 +1008,21 @@ def _respuesta_invalida(texto: str | None, previos: list[str]) -> str | None:
     return None
 
 
+def _nombre_contacto(context: dict[str, Any] | None) -> str | None:
+    """El nombre del contacto en WhatsApp (perfil), si no dio uno en la ficha."""
+    contact = (context or {}).get("contact") or {}
+    nombre = contact.get("name")
+    return " ".join(str(nombre).split()) if isinstance(nombre, str) and nombre.strip() else None
+
+
+def _nombre_de_ficha(context: dict[str, Any] | None) -> str | None:
+    """Kora: el nombre y apellido que el cliente ya dio (ficha.nombre del CRM)."""
+    contact = (context or {}).get("contact") or {}
+    ficha = contact.get("ficha") or {}
+    nombre = ficha.get("nombre") if isinstance(ficha, dict) else None
+    return " ".join(str(nombre).split()) if isinstance(nombre, str) and nombre.strip() else None
+
+
 async def _tool_loop(
     ctx: AppContext, messages: list[dict[str, Any]], runtime: ToolRuntime
 ) -> str | None:
@@ -978,7 +1034,7 @@ async def _tool_loop(
     verse ese texto en el historial lo daba por enviado y la ronda siguiente
     salía de relleno: un «¡Éxito!» suelto, una nota interna entre paréntesis
     o el saludo del principio otra vez. Solo eso le llegaba al lead
-    (aishiagency, 18 sep 2026; reproducido 8 de 11 veces).
+    (una instalación en producción, 18 sep 2026; reproducido 8 de 11 veces).
 
     Tampoco se envía ese texto tal cual: la mitad de las veces es un
     preámbulo («Anoto eso 👌») que espera la ronda siguiente para hacer la
