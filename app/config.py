@@ -73,7 +73,8 @@ class Settings(BaseSettings):
     # Perfil del negocio (capa de persona; ver app/profile.py)
     agent_name: str = "Nea"  # se usa si el CRM no define nombre
     agent_timezone: str = "America/Mexico_City"  # IANA; fechas del prompt
-    # "usted" | "tu": cómo hablan los textos FIJOS (la confirmación de cita).
+    # "usted" | "tu" | "vos": cómo hablan los textos FIJOS (la confirmación de
+    # cita). Vos y tú comparten esas formas («tu cita», «te llegará»).
     # El modelo sigue el tono del perfil del CRM; esto es lo que no redacta él.
     agent_trato: str = "tu"
     brief_path: str = ""  # markdown local, fallback si el CRM no tiene perfil
@@ -187,6 +188,10 @@ class Settings(BaseSettings):
     # Kora — modo dueño: estos números (CSV) no son clientes. Consultan la
     # agenda, bloquean horarios y reciben los avisos de citas. Vacía = apagado.
     owner_wa_ids: str = ""
+    # Kora demo — número de ventas (con código de país, p. ej. 50242428744).
+    # Con valor, al agendar la cita de prueba sale un mensaje con el link
+    # wa.me para que el interesado le escriba a ventas. Vacía = no sale.
+    ventas_wa: str = ""
     coalesce_seconds: float = 4.0
     followup_hours: float = 4.0
     # Candado de cierre (app/stall.py): cuándo Nea se despide de una

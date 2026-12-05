@@ -119,6 +119,11 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                         "description": "agendo | dio_diy | handoff | sin_respuesta",
                     },
                     "notas": {"type": "string"},
+                    "origen": {
+                        "type": "string",
+                        "enum": ["radio", "tele", "redes", "otro"],
+                        "description": "Demo: de dónde nos conoció, si lo contó tras el cierre.",
+                    },
                 },
             },
         },
@@ -819,6 +824,46 @@ _DIAS_SEMANA = {
 _ELEGIR = re.compile(r"^\s*elegir a\s+(.+?)\s*$", re.IGNORECASE)
 _PRECIO = re.compile(r"(?:GTQ|\bQ)\s?\d+|\$\s?\d+")
 VENTANA_DICHO = 5  # mensajes del cliente hacia atrás donde se busca
+VENTANA_FLUJO = 20  # tope de lo escogido en el flujo (barbero, servicio)
+_QUIERE_MOVER = re.compile(
+    r"\bmover|\bmuev|\bcambi|\breagend|\breprogram|\badelant|\bpospon|\bpasar(la)? para"
+    r"|\botr[oa] (cita|fecha|hora|dia|horario|barbero)"
+)
+MARCA_CITA_ACTIVA = "Ya tenés una cita:"
+SIN_NOMBRE_DE_BARBERO = True  # barbería del tío: «No poner nombre» (dueño, 1 dic)
+
+
+_HORA_24 = re.compile(r"\b([01]?\d|2[0-3]):([0-5]\d)\b(?!\s*[ap]\.?\s*m)")
+
+
+def _a_12(m: re.Match[str]) -> str:
+    """«14:00» → «2:00 p. m.»; «9:30» → «9:30 a. m.»."""
+    hora, minuto = int(m.group(1)), m.group(2)
+    return f"{hora % 12 or 12}:{minuto} {'a. m.' if hora < 12 else 'p. m.'}"
+
+
+def texto_cita_activa(cita: dict[str, Any], nombre: str | None = None) -> str:
+    """«Ya tenés una cita: miércoles 9, 2:00 p. m. — Afeitado con navaja con José»."""
+    label = _HORA_24.sub(_a_12, _texto(cita.get("label")) or "la que agendaste")
+    servicio = _texto(cita.get("service"))
+    recurso = _texto(cita.get("resource"))
+    detalle = ""
+    if servicio:
+        detalle += f" — {servicio}"
+    # Barbería del tío: un solo barbero y el dueño pidió no nombrarlo.
+    if recurso and f"con {recurso}" not in label and not SIN_NOMBRE_DE_BARBERO:
+        detalle += f" con {recurso}"
+    hola =f"¡Hola de nuevo, {nombre.split()[0]}! " if nombre and nombre.strip() else ""
+    return (
+        f"{hola}{MARCA_CITA_ACTIVA} {label}{detalle} 💈\n"
+        "¿Querés moverla a otro día u hora, o cancelarla?"
+    )
+
+
+_DICE_CANCELADA = re.compile(
+    r"\b(quedo|fue|ya esta|esta|ya quedo)\s+(cancelad|anulad)|\b(la|lo|ya la) cancele\b|\bcancele tu cita"
+)
+_PIDE_MENU = re.compile(r"servicio|menu|lista|precio|otro|cambi|que (tienen|hacen|ofrecen)")
 _PIDE_CANCELAR = re.compile(r"\bcancel|\banul|\bno (voy a|podre|puedo) (ir|llegar|asistir)")
 _PREGUNTA_HORAS = re.compile(r"\bhoras\b|\bque hora\b|\bhorarios?\b|\bdisponib|\bespacio\b")
 _ERRORES_DE_CATALOGO = frozenset(
@@ -881,11 +926,24 @@ def _horas_del_cliente(texto: str) -> list[set[tuple[int, int]]]:
 _NUMERO_SUELTO = re.compile(r"^\s*(?:a las?\s+)?(\d{1,2}(?::\d{2})?)\s*$", re.IGNORECASE)
 
 
+def _nombra_dia(texto: str) -> bool:
+    """¿Es (casi) solo un día? «Miércoles», «el jueves», «mañana», «hoy»."""
+    plano = _sin_acentos(texto).strip(" .!?¿¡,")
+    palabras = plano.split()
+    if not palabras or len(palabras) > 3:
+        return False
+    return any(p in _DIAS_SEMANA or p in ("hoy", "manana") for p in palabras)
+
+
 def _como_hora(textos: list[str], i: int) -> str:
     """El texto i; un número suelto justo después de preguntar horas es una hora («1» → «a las 1»)."""
     texto = textos[i] or ""
     m = _NUMERO_SUELTO.match(texto)
-    if m and any(_PREGUNTA_HORAS.search(_sin_acentos(x or "")) for x in textos[max(0, i - 2) : i]):
+    if m and any(
+        _PREGUNTA_HORAS.search(_sin_acentos(x or "")) or _nombra_dia(x or "")
+        for x in textos[max(0, i - 2) : i]
+    ):
+        # Kora (5 dic): «Miércoles» → le llegó la lista de horas → «12».
         return f"a las {m.group(1)}"
     return texto
 
@@ -1075,6 +1133,8 @@ class ToolRuntime:
         textos_cliente: list[str] | None = None,
         nombre_guardado: str | None = None,
         cita_activa: dict[str, Any] | None = None,
+        textos_flujo: list[str] | None = None,
+        cita_avisada: bool = False,
     ) -> None:
         self._ctx = ctx
         self._conv = conv
@@ -1087,6 +1147,10 @@ class ToolRuntime:
         # viejas, usos internos): las reglas que la usan no aplican. turn.py
         # SIEMPRE la pasa, así que en producción aplican siempre.
         self._textos_cliente = None if textos_cliente is None else list(textos_cliente)
+        # Kora: lo que escribió en ESTE flujo (desde la última cita
+        # confirmada/movida/cancelada). Ahí se busca lo que ya escogió.
+        self._textos_flujo = None if textos_flujo is None else list(textos_flujo)
+        self._cita_avisada = cita_avisada
         # Kora: el nombre y apellido que el cliente ya dio (de su ficha). Un
         # cliente que vuelve no tiene que repetirlo.
         self._nombre_guardado = " ".join(str(nombre_guardado or "").split()) or None
@@ -1206,7 +1270,7 @@ class ToolRuntime:
         recientes = (self._textos_cliente or [])[-VENTANA_DICHO:]
         deducido = False
         if not recurso and not args.get("_sin_barbero"):
-            recurso = _barbero_elegido(recientes)
+            recurso = _barbero_elegido(self._textos_elegidos())
             deducido = bool(recurso)
         if not fecha and not args.get("fecha"):
             fecha = _dia_dicho(recientes, _zona_del_negocio(self._ctx))
@@ -1233,7 +1297,7 @@ class ToolRuntime:
                 # El barbero lo deduje yo y no cuadra: se consulta sin él.
                 return await self._propose_slots({**args, "_sin_barbero": True})
             dicho = (
-                _servicio_dicho((self._textos_cliente or [])[-6:], exc.services)
+                _servicio_dicho(self._textos_elegidos(), exc.services)
                 if exc.code == "service_required" and not servicio
                 else None
             )
@@ -1401,8 +1465,20 @@ class ToolRuntime:
             }
         # Sin horas ese día. La oferta anterior se conserva (igual que en el
         # CRM): lo que ya se le ofreció sigue siendo reservable.
+        con_quien = _texto((consulta or {}).get("resource")) or _texto((query or {}).get("resource"))
+        sus_dias = await self._dias_de(con_quien, consulta) if status == "closed" and con_quien else []
         motivo = {
-            "closed": f"el {fecha} el negocio no abre",
+            "closed": (
+                f"{con_quien} no atiende el {fecha} (el negocio sí abre). Dilo "
+                f"así, sin decir «no hay agenda», y ofrécele otro día con {con_quien} "
+                "o ese mismo día con otro barbero"
+                + (f". {con_quien} tiene espacio estos días: {', '.join(sus_dias)} (díselos)" if sus_dias else "")
+                + ". Si pregunta qué días atiende, "
+                f"llama propose_slots con recurso={con_quien} y SIN fecha: te "
+                "devuelve sus próximos días con espacio"
+                if con_quien
+                else f"el {fecha} el negocio no abre"
+            ),
             "full": (
                 f"el {fecha} ya no quedan horarios libres"
                 + (
@@ -1429,6 +1505,25 @@ class ToolRuntime:
                 "su petición en otro día como si fuera lo mismo."
             ),
         }
+
+    async def _dias_de(self, recurso: str, consulta: dict[str, Any] | None) -> list[str]:
+        """Los próximos días con espacio de ese barbero («miércoles 9», …)."""
+        servicio = (consulta or {}).get("service")
+        nombre = _texto(servicio.get("name")) if isinstance(servicio, dict) else _texto(servicio)
+        catalogo: dict[str, Any] = {"resource": recurso}
+        if nombre:
+            catalogo["service"] = nombre
+        try:
+            otra = await self._ctx.crm.consultar_huecos(
+                self._crm_conv_id, limit=MAX_OFFERED, per_day=1, days=OFFER_DAYS, **catalogo
+            )
+        except (CrmError, AgendaUnavailable, CatalogoRechazado) as exc:
+            logger.info("tools: no pude ver los días de %s: %s", recurso, exc)
+            return []
+        tz = _zona_del_negocio(self._ctx)
+        slots = _slots_from_payload(self._conv.id, otra.get("slots") or [])
+        dias = sorted({x.start_utc.astimezone(tz).date().isoformat() for x in slots})
+        return [_titulo_del_dia(d, tz) for d in dias]
 
     async def _mandar_lista(self, lista: str) -> bool:
         """Manda la lista de horas por el CRM. False si no se pudo (la escribe el modelo)."""
@@ -1805,6 +1900,18 @@ class ToolRuntime:
                 "ofreciste, llama book_session (o reschedule_session) ahora; si "
                 "no, pregúntale. Nunca digas que quedó si la herramienta no lo hizo"
             )
+        ultimo = _sin_acentos((self._textos_cliente or [""])[-1] or "")
+        if (
+            not self.cancelacion
+            and _PIDE_CANCELAR.search(ultimo)
+            and _DICE_CANCELADA.search(_sin_acentos(texto))
+        ):
+            return (
+                "dice que la cita quedó cancelada, pero en este turno NO se "
+                "canceló nada. Si el cliente pidió cancelar, llama cancel_booking "
+                "con su confirmación ahora; si no está claro, pregúntale. Nunca "
+                "digas que quedó cancelada si la herramienta no lo hizo"
+            )
         horas = _horas_en_texto(texto)
         a_mano = len(_LINEA_DE_PRECIO.findall(texto)) >= 3 or (
             # En vivo (1 dic): «¿qué servicio querés: corte clásico (GTQ 50) o
@@ -2050,6 +2157,56 @@ class ToolRuntime:
             _PREGUNTA_HORAS.search(_sin_acentos(t or "")) for t in textos[-3:-1]
         )
 
+    async def _avisar_cita_activa(self) -> dict[str, Any] | None:
+        """Kora: si ya tiene cita, se le dice ANTES de tarjetas y menú.
+
+        Una vez por flujo, y no si ya dijo que la quiere mover o cancelar.
+        """
+        cita = self._cita_activa
+        flujo = self._textos_flujo
+        if not cita or self.cancelacion or self._cita_avisada or flujo is None:
+            return None
+        if any(
+            _QUIERE_MOVER.search(_sin_acentos(t or "")) or _PIDE_CANCELAR.search(_sin_acentos(t or ""))
+            for t in flujo
+        ):
+            return None
+        propios = [t for t in flujo if not (t or "").strip().startswith("/")]
+        texto = texto_cita_activa(cita, self._nombre_guardado if len(propios) <= 1 else None)
+        try:
+            await self._ctx.crm.send_message(self._crm_conv_id, texto)
+        except CrmError as exc:
+            logger.warning("tools: no pude avisar de la cita activa: %s", exc)
+            return None
+        self.textos_enviados.append(texto)
+        self.callar_respuesta = True
+        self._cita_avisada = True
+        return {
+            "ok": False,
+            "error": "ya_tiene_cita",
+            "aviso_enviado": True,
+            "instrucciones": (
+                "Ya le llegó el aviso de la cita que tiene y la pregunta de si la "
+                "mueve o la cancela. No escribas nada más; espera su respuesta. "
+                "Si quiere moverla: show_barbers/show_services como siempre y "
+                "reschedule_session. Si quiere cancelarla: cancel_booking."
+            ),
+        }
+
+    def _textos_elegidos(self) -> list[str]:
+        """Donde se busca lo que ya escogió: el flujo entero o, sin él, lo reciente."""
+        if self._textos_flujo is not None:
+            return self._textos_flujo[-VENTANA_FLUJO:]
+        return (self._textos_cliente or [])[-(VENTANA_DICHO + 1):]
+
+    async def _servicio_del_flujo(self) -> str | None:
+        """El servicio que ya escogió en este flujo, salvo que pida ver el menú."""
+        textos = self._textos_flujo
+        if not textos or _PIDE_MENU.search(_sin_acentos(textos[-1] or "")):
+            return None
+        servicios = await self._servicios_del_catalogo()
+        return _servicio_dicho(textos[-VENTANA_FLUJO:], servicios) if servicios else None
+
     async def _servicio_previo(self, recurso: str) -> str | None:
         """El servicio que escogió justo antes de tocar «Elegir a <recurso>».
 
@@ -2091,10 +2248,11 @@ class ToolRuntime:
         if not textos or inicio is None:
             return None
         servicios = await self._servicios_del_catalogo()
-        servicio = _servicio_dicho(textos[-(VENTANA_DICHO + 1):], servicios) if servicios else None
+        elegidos = self._textos_elegidos()
+        servicio = _servicio_dicho(elegidos, servicios) if servicios else None
         if not servicio:
             return None
-        recurso = _barbero_elegido(textos[-(VENTANA_DICHO + 1):])
+        recurso = _barbero_elegido(elegidos)
         tz = _zona_del_negocio(self._ctx)
         fecha = inicio.astimezone(tz).date().isoformat()
         catalogo: dict[str, Any] = {"service": servicio}
@@ -2141,9 +2299,18 @@ class ToolRuntime:
         # si el modelo lo supone, escondería a quien el cliente quería.
         servicio = _texto(args.get("servicio")) if self._servicio_escogido(args.get("servicio")) else None
         saludo = _texto(args.get("saludo"))
+        # Kora (5 dic): tras cancelar, «Quiero una para el lunes» → «¡Hola de
+        # nuevo, Eldin!» a media conversación.
+        if saludo and self._textos_cliente is not None and len(
+            [t for t in self._textos_cliente if not (t or "").strip().startswith("/")]
+        ) > 1:
+            saludo = None
         cancelar = self._pide_cancelar()
         if cancelar:
             return cancelar
+        aviso = await self._avisar_cita_activa()
+        if aviso:
+            return aviso
         if not servicio and self._pregunta_horas():
             return await self._propose_slots({})
         try:
@@ -2215,8 +2382,25 @@ class ToolRuntime:
         cancelar = self._pide_cancelar()
         if cancelar:
             return cancelar
+        aviso = await self._avisar_cita_activa()
+        if aviso:
+            return aviso
         if not recurso and not self.servicios_mostrados and self._pregunta_horas():
             return await self._propose_slots({})
+        # Kora (5 dic, en vivo): ya había escogido «Corte + barba», dijo la
+        # hora y le llegó el menú otra vez.
+        if not self.servicios_mostrados:
+            ya = await self._servicio_del_flujo()
+            if ya:
+                huecos = await self._propose_slots({"servicio": ya, **({"recurso": recurso} if recurso else {})})
+                if huecos.get("error") not in _ERRORES_DE_CATALOGO:
+                    if huecos.get("ok"):
+                        huecos["al_pedir_el_si"] = _pregunta_del_si(huecos)
+                    huecos["nota"] = (
+                        f"ya había escogido «{ya}»: NO le mandes la lista de "
+                        "servicios ni le preguntes el servicio otra vez."
+                    )
+                    return huecos
         if self.servicios_mostrados:
             return {
                 "ok": False,

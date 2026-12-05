@@ -625,6 +625,14 @@ async def run_turn(
         conv.id, max(STALL_LOOKBACK, 2 * settings.stall_max_turns + 2)
     )
     history = recientes[-settings.history_window :]
+    # Kora demo: contestó de dónde nos conoció → a su ficha, aunque el modelo
+    # no llame la herramienta.
+    origen = dueno.origen_contestado(recientes) if getattr(settings, "ventas_wa", "") else None
+    if origen:
+        try:
+            await ctx.crm.put_ficha(str(crm_conv_id), {"origen": origen})
+        except CrmError as exc:
+            logger.warning("turno %s: no pude guardar el origen: %s", identity, exc)
     messages: list[dict[str, Any]] = [{"role": "system", "content": system}] + [
         {"role": m.role, "content": m.content} for m in history
     ]
@@ -657,6 +665,15 @@ async def run_turn(
             racha_vacia(del_lead),
         )
         messages.append({"role": "system", "content": STALL_ALERT})
+    if origen:
+        messages.append({
+            "role": "system",
+            "content": (
+                f"El cliente acaba de contar de dónde nos conoció ({origen}) y ya "
+                "quedó guardado en su ficha. Agradecele en UNA línea (por ejemplo "
+                "«¡Gracias por contarnos! 🙌») y no le volvás a preguntar."
+            ),
+        })
     if image_uris:
         # El último user message de este turno se vuelve multimodal: el
         # historial persiste solo el texto; las imágenes viven en ESTE turno.
@@ -672,6 +689,8 @@ async def run_turn(
         str(crm_conv_id),
         profile=profile,
         textos_cliente=[m.content for m in history if m.role == "user"],
+        textos_flujo=_textos_del_flujo(recientes),
+        cita_avisada=_cita_avisada(recientes),
         nombre_guardado=_nombre_de_ficha(context),
         cita_activa=((context or {}).get("booking") or {}).get("next")
         if isinstance((context or {}).get("booking"), dict)
@@ -742,6 +761,15 @@ async def run_turn(
         sent = await _send(ctx, conv.id, str(crm_conv_id), texto)
         if sent:
             await ctx.store.add_message(conv.id, "assistant", texto)
+    # Kora demo: terminada la prueba (cita agendada), el cierre con el link
+    # de ventas — una sola vez por cliente.
+    ventas = None
+    if runtime.booked and getattr(settings, "ventas_wa", ""):
+        ventas = dueno.texto_de_ventas(
+            settings, runtime, ya_enviado=await dueno.cierre_ya_enviado(ctx, conv.id)
+        )
+    if ventas and await _send(ctx, conv.id, str(crm_conv_id), ventas):
+        await ctx.store.add_message(conv.id, "assistant", ventas)
     # Kora: el dueño se entera de lo agendado, movido o cancelado, aunque el
     # modelo no haya escrito nada.
     aviso = dueno.texto_de_aviso(runtime, _nombre_de_ficha(context) or _nombre_contacto(context))
@@ -1006,6 +1034,38 @@ def _respuesta_invalida(texto: str | None, previos: list[str]) -> str | None:
     ):
         return "repetía palabra por palabra un mensaje que ya le enviaste"
     return None
+
+
+_FIN_DE_FLUJO = ("quedó confirmada", "quedó movida", "quedó cancelada")
+
+
+def _textos_del_flujo(mensajes: list[Any]) -> list[str]:
+    """Kora: lo que el cliente escribió desde la última cita cerrada.
+
+    Ahí se busca el barbero y el servicio que ya escogió: una ventana de los
+    últimos 5 mensajes perdió a José cuando preguntó por dos días que él no
+    trabaja (en vivo, 5 dic).
+    """
+    out: list[str] = []
+    for m in reversed(mensajes):
+        if m.role == "assistant" and any(f in (m.content or "") for f in _FIN_DE_FLUJO):
+            break
+        if m.role == "user":
+            out.append(m.content or "")
+    return list(reversed(out))
+
+
+def _cita_avisada(mensajes: list[Any]) -> bool:
+    """¿Ya se le avisó en este flujo de la cita que tiene? (una vez basta)."""
+    from app.tools import MARCA_CITA_ACTIVA
+
+    for m in reversed(mensajes):
+        contenido = m.content or ""
+        if m.role == "assistant" and any(f in contenido for f in _FIN_DE_FLUJO):
+            return False
+        if m.role == "assistant" and MARCA_CITA_ACTIVA in contenido:
+            return True
+    return False
 
 
 def _nombre_contacto(context: dict[str, Any] | None) -> str | None:

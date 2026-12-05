@@ -478,6 +478,67 @@ async def turno_dueno(
 # --- Avisos al dueño ----------------------------------------------------------
 
 
+# Kora demo — el cierre lo redactó el mentor (4 dic): link a ventas y de
+# dónde nos conoció (desde el 8 dic hay spots en radio y TV).
+MARCA_CIERRE = "nos escuchaste en la radio"
+
+
+def texto_de_ventas(settings: Any, runtime: Any, ya_enviado: bool = False) -> str | None:
+    """Demo: tras agendar la cita de prueba, UNA vez por cliente, el cierre."""
+    numero = re.sub(r"\D", "", getattr(settings, "ventas_wa", "") or "")
+    if ya_enviado or not numero or not getattr(runtime, "booked", False):
+        return None
+    return (
+        "Así de fácil le agendaría Kora a los clientes de tu negocio 💈\n"
+        "¿Querés algo así para el tuyo? Escribile al equipo de E&E Digital Forge: "
+        f"https://wa.me/{numero}\n"
+        "Y contanos, ¿nos escuchaste en la radio, nos viste en la tele o en redes?"
+    )
+
+
+async def cierre_ya_enviado(ctx: AppContext, conversation_id: int) -> bool:
+    """¿Ya le llegó el cierre a este cliente? Si vuelve a agendar, no se repite."""
+    try:
+        mensajes = await ctx.store.recent_messages(conversation_id, 1000)
+    except Exception:
+        return False
+    return any(m.role == "assistant" and MARCA_CIERRE in (m.content or "") for m in mensajes)
+
+
+_ORIGENES = (
+    ("radio", re.compile(r"\bradio|\bemisora|\bestacion\b")),
+    ("tele", re.compile(r"\btele\b|\btelevision|\btv\b|\bcanal\b|\bnoticiero")),
+    ("redes", re.compile(r"\bredes\b|\bface|\bfb\b|\binsta|\btik ?tok|\breel|\byoutube")),
+)
+
+
+def origen_contestado(mensajes: list[Any]) -> str | None:
+    """Si el último mensaje de Kora fue el cierre, de dónde dice que nos conoció.
+
+    Solo radio, tele o redes: lo demás («me lo contó un amigo») lo guarda el
+    modelo como «otro» con update_ficha.
+    """
+    ultimo_user = None
+    for i in range(len(mensajes) - 1, -1, -1):
+        if mensajes[i].role == "user":
+            ultimo_user = i
+            break
+    if ultimo_user is None:
+        return None
+    previo = next(
+        (m for m in reversed(mensajes[:ultimo_user]) if m.role == "assistant"),
+        None,
+    )
+    if previo is None or MARCA_CIERRE not in (previo.content or ""):
+        return None
+    texto = unicodedata.normalize("NFKD", (mensajes[ultimo_user].content or "").lower())
+    texto = "".join(c for c in texto if not unicodedata.combining(c))
+    for origen, patron in _ORIGENES:
+        if patron.search(texto):
+            return origen
+    return None
+
+
 def texto_de_aviso(runtime: Any, nombre_contexto: str | None) -> str | None:
     """Qué pasó en el turno del cliente que el dueño tiene que saber."""
     nombre = getattr(runtime, "nombre_reservado", None) or nombre_contexto or "Un cliente"
