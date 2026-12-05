@@ -245,10 +245,12 @@ def _booking_lines(booking: object, now: datetime) -> list[str]:
         )
 
     pasada = booking.get("unresolved")
+    en_curso = False
     if isinstance(pasada, dict):
         label = f"{pasada.get('label') or pasada.get('startUtc')}{_que_y_quien(pasada)}"
         fin = _parse_instante(pasada.get("endUtc"))
         if fin is not None and now < fin:
+            en_curso = True
             lines.append(
                 f"- Tiene una cita EN CURSO ahora mismo: {label} (termina a las "
                 f"{fin.astimezone(tz):%H:%M})." + _enlace(pasada)
@@ -266,7 +268,10 @@ def _booking_lines(booking: object, now: datetime) -> list[str]:
     if not isinstance(nxt, dict) and isinstance(cerrada, dict):
         lines.append(_linea_cerrada(cerrada))
 
-    if not isinstance(nxt, dict) and not isinstance(pasada, dict):
+    # Kora (5 dic): una cita vieja sin cerrar ya no tapaba esta línea — en
+    # vivo, con una del 30 nov colgada, el agente siguió dando por vigente la
+    # que el equipo canceló desde el panel.
+    if not isinstance(nxt, dict) and not en_curso:
         lines.append(
             "- El lead NO tiene ninguna cita por delante. Esto manda sobre el "
             "historial: aunque ahí aparezca una cita confirmada o su enlace, YA NO "

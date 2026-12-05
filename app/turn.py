@@ -16,7 +16,7 @@ from datetime import timedelta
 from typing import Any, AsyncIterator
 from zoneinfo import ZoneInfo
 
-from app import dueno, media
+from app import cita_vieja, dueno, media
 from app.agenda import agenda_vigente
 from app.config import canonical_identity
 from app.crm import CrmConflict, CrmError, CrmUnreachable
@@ -674,10 +674,25 @@ async def run_turn(
                 "«¡Gracias por contarnos! 🙌») y no le volvás a preguntar."
             ),
         })
+    # Kora (5 dic): la cita del historial ya no es la del CRM — el equipo la
+    # canceló o la movió desde el panel. Determinista: nota que manda sobre el
+    # historial, y abajo se rechaza la respuesta que la siga dando por vigente.
+    # NO se le avisa por iniciativa propia al cliente: eso lo decide el dueño.
+    desfase_cita = cita_vieja.desfase(history, (context or {}).get("booking"))
+    if desfase_cita is not None:
+        logger.info(
+            "turno %s: la cita del %s ya no está vigente en el CRM (%s)",
+            identity,
+            desfase_cita.vieja.texto,
+            desfase_cita.que_paso,
+        )
+        cita_vieja.anotar_historial(messages, desfase_cita)
+        messages.append({"role": "system", "content": desfase_cita.nota})
     if image_uris:
         # El último user message de este turno se vuelve multimodal: el
         # historial persiste solo el texto; las imágenes viven en ESTE turno.
-        last = messages[-1]
+        # (El último de la lista puede ser una nota de sistema.)
+        last = next(m for m in reversed(messages) if m["role"] == "user")
         last["content"] = [{"type": "text", "text": str(last["content"])}] + [
             {"type": "image_url", "image_url": {"url": uri}} for uri in image_uris
         ]
@@ -714,7 +729,11 @@ async def run_turn(
     # tiene, o escribió una nota para sí mismo. Se le pide UNA vez más; si
     # vuelve a salir mal, silencio + handoff error, igual que un LLM caído.
     previos = [m.content for m in recientes if m.role == "assistant"]
-    motivo = _respuesta_invalida(final_text, previos) or await runtime.sin_respaldo(final_text)
+    motivo = (
+        _respuesta_invalida(final_text, previos)
+        or await runtime.sin_respaldo(final_text)
+        or cita_vieja.habla_de_la_vieja(final_text, desfase_cita)
+    )
     if motivo is not None:
         logger.warning("turno %s: la respuesta %s — pido otra", identity, motivo)
         messages.append({"role": "assistant", "content": final_text})
@@ -727,6 +746,7 @@ async def run_turn(
             final_text is None
             or _respuesta_invalida(final_text, previos)
             or await runtime.sin_respaldo(final_text)
+            or cita_vieja.habla_de_la_vieja(final_text, desfase_cita)
         ):
             logger.error("turno %s: la segunda respuesta tampoco sirve — silencio + handoff error", identity)
             await _safe_handoff(ctx, str(crm_conv_id), "error", turno)
