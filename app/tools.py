@@ -582,6 +582,11 @@ def _sin_acentos(texto: str) -> str:
     return " ".join("".join(c for c in plano if not unicodedata.combining(c)).split())
 
 
+def _palabra_en(nombre: str, plano: str) -> bool:
+    """¿`nombre` aparece como palabras enteras en `plano`? («corte» no está en «cortez»)."""
+    return re.search(rf"(?<![a-z0-9]){re.escape(nombre)}(?![a-z0-9])", plano) is not None
+
+
 def _servicio_dicho(textos: list[str], validos: list[str]) -> str | None:
     """El servicio del catálogo que el cliente nombró, o None.
 
@@ -592,7 +597,7 @@ def _servicio_dicho(textos: list[str], validos: list[str]) -> str | None:
     nombres = [(v, _sin_acentos(v)) for v in validos if v and v.strip()]
     for texto in reversed(textos):
         plano = _sin_acentos(texto or "")
-        hallados = {v for v, n in nombres if n and n in plano}
+        hallados = {v for v, n in nombres if n and _palabra_en(n, plano)}
         # "Corte + barba" contiene "corte": si caben dos, gana el más largo
         # solo cuando el corto está dentro del largo.
         hallados = {
@@ -955,21 +960,36 @@ def _dijo_hora(textos: list[str]) -> bool:
     return _pidio_hora(textos[-1]) or bool(_horas_del_cliente(_como_hora(textos, len(textos) - 1)))
 
 
+def _dias_nombrados(texto: str) -> set[int]:
+    """Los días de la semana que nombra («el lunes» → {0}); vacío si ninguno."""
+    return {_DIAS_SEMANA[p] for p in re.findall(r"[a-z]+", _sin_acentos(texto or "")) if p in _DIAS_SEMANA}
+
+
 def _hora_ya_pedida(
     textos: list[str], slots: list[OfferedSlot], tz: ZoneInfo
 ) -> tuple[str, OfferedSlot | None] | None:
     """La hora que pidió en sus 4 últimos mensajes: (lo que escribió, el slot).
 
     El slot es None si esa hora NO está libre. None del todo si no pidió hora.
-    Se corta si pidió cancelar (lo de antes era otra cita).
+    Se corta si pidió cancelar (lo de antes era otra cita), si después de la
+    hora nombró un día sin hora (pregunta por ese día: va la lista), o si la
+    hora era para otro día de la semana. En vivo (15 dic): «Para el miércoles
+    a las 5» → «Para el lunes qué tiempo tienen disponible» → le ofreció el
+    lunes a las 5 en vez de mandarle las horas del lunes.
     """
+    dia_buscado = slots[0].start_utc.astimezone(tz).weekday() if slots else None
     for i in range(len(textos) - 1, max(-1, len(textos) - 5), -1):
         texto = textos[i] or ""
         if _PIDE_CANCELAR.search(_sin_acentos(texto)):
             return None
         horas = _horas_del_cliente(_como_hora(textos, i))
         if not horas:
+            if _dias_nombrados(texto):
+                return None
             continue
+        dias = _dias_nombrados(texto)
+        if dias and dia_buscado is not None and dia_buscado not in dias:
+            return None
         for opciones in horas:
             for slot in slots:
                 local = slot.start_utc.astimezone(tz)
@@ -1975,7 +1995,8 @@ class ToolRuntime:
         # Agenda por recurso: la etiqueta ya dice con quién ("con Luis").
         cita = f"{su} cita de {servicio}" if servicio else f"{su} cita"
         estado = "movida" if data.get("movida") else "confirmada"
-        parts = [f"Listo, {cita} quedó {estado} para {label}."]
+        fin = "" if str(label).rstrip().endswith(".") else "."
+        parts = [f"Listo, {cita} quedó {estado} para {label}{fin}"]
         if data.get("meeting_url"):
             parts.append(f"Enlace de la reunión: {data['meeting_url']}")
         elif data.get("link_pending"):
