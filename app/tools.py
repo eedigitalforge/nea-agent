@@ -587,6 +587,19 @@ def _palabra_en(nombre: str, plano: str) -> bool:
     return re.search(rf"(?<![a-z0-9]){re.escape(nombre)}(?![a-z0-9])", plano) is not None
 
 
+def _formas_del_servicio(servicio: str) -> list[str]:
+    """«Corte + barba» también se dice «corte y barba», «corte con barba» o «barba y corte».
+
+    Kora (26 dic, ensayo): «quiero corte y barba» se tomaba como «Corte», con otro precio.
+    """
+    plano = _sin_acentos(servicio)
+    partes = [p.strip() for p in plano.split("+")]
+    if len(partes) != 2:
+        return [plano]
+    a, b = partes
+    return [plano, *(f"{x}{u}{y}" for x, y in ((a, b), (b, a)) for u in (" y ", " con ", " mas ", " + ", "+"))]
+
+
 def _servicio_dicho(textos: list[str], validos: list[str]) -> str | None:
     """El servicio del catálogo que el cliente nombró, o None.
 
@@ -594,7 +607,7 @@ def _servicio_dicho(textos: list[str], validos: list[str]) -> str | None:
     aparece EXACTAMENTE un nombre válido (sin importar mayúsculas ni
     acentos). Si nombra dos o ninguno, no se adivina: decide el modelo.
     """
-    nombres = [(v, _sin_acentos(v)) for v in validos if v and v.strip()]
+    nombres = [(v, n) for v in validos if v and v.strip() for n in _formas_del_servicio(v)]
     for texto in reversed(textos):
         plano = _sin_acentos(texto or "")
         hallados = {v for v, n in nombres if n and _palabra_en(n, plano)}
@@ -814,9 +827,43 @@ _PIDIO_HORA = re.compile(
 )
 
 
+# Kora (26 dic, en vivo): la nota de voz llegó como «el lunes a las cuatro de la
+# tarde», con letras, y se le volvió a preguntar la hora.
+_NUMERO_EN_LETRAS = {
+    "una": 1, "dos": 2, "tres": 3, "cuatro": 4, "cinco": 5, "seis": 6, "siete": 7,
+    "ocho": 8, "nueve": 9, "diez": 10, "once": 11, "doce": 12,
+}
+_H = r"(\d{1,2}|" + "|".join(_NUMERO_EN_LETRAS) + r")"
+_FRACCION = r"(?:\s+(y media|y cuarto|menos cuarto)\b)?"
+_HORA_EN_LETRAS = re.compile(
+    rf"\b(?:(?:a|para|como a|tipo|sobre)\s+las?|tipo)\s+{_H}\b(?!:){_FRACCION}", re.IGNORECASE
+)
+_HORA_CON_FRANJA = re.compile(
+    rf"(?<![:\d])\b{_H}\b{_FRACCION}(?=\s+(?:de la (?:mañana|manana|tarde|noche)|en punto)\b)", re.IGNORECASE
+)
+_SOLO_LA_HORA = re.compile(rf"^\W*(?:las?\s+)?{_H}{_FRACCION}\W*$", re.IGNORECASE)
+_MEDIODIA = re.compile(r"\b(?:al?|para el|de)\s+medio\s?d[ií]a\b", re.IGNORECASE)
+
+
+def _con_horas_en_numeros(texto: str) -> str:
+    """«a las cuatro y media» → «a las 4:30»; «a la una» → «a las 1»; «al mediodía» → «a las 12:00 pm»."""
+
+    def numero(h: str, fraccion: str | None) -> str:
+        n = _NUMERO_EN_LETRAS.get(h.lower()) or int(h)
+        if not fraccion:
+            return str(n)
+        if fraccion.lower().startswith("menos"):
+            return f"{(n - 2) % 12 + 1}:45"
+        return f"{n}:{'30' if 'media' in fraccion.lower() else '15'}"
+
+    texto = _MEDIODIA.sub("a las 12:00 pm", texto or "")
+    texto = _HORA_EN_LETRAS.sub(lambda m: f"a las {numero(m.group(1), m.group(2))}", texto)
+    return _HORA_CON_FRANJA.sub(lambda m: numero(m.group(1), m.group(2)), texto)
+
+
 def _pidio_hora(texto: str | None) -> bool:
     """¿El cliente ya dijo una hora? («a las 3», «3:30», «5 de la tarde»)."""
-    return bool(_PIDIO_HORA.search(texto or ""))
+    return bool(_PIDIO_HORA.search(_con_horas_en_numeros(texto or "")))
 
 
 # Kora: lo que el cliente ya dijo no se le vuelve a preguntar. En vivo (1 dic):
@@ -870,6 +917,24 @@ _DICE_CANCELADA = re.compile(
 )
 _PIDE_MENU = re.compile(r"servicio|menu|lista|precio|otro|cambi|que (tienen|hacen|ofrecen)")
 _PIDE_CANCELAR = re.compile(r"\bcancel|\banul|\bno (voy a|podre|puedo) (ir|llegar|asistir)")
+# Kora (26 dic): «¿A qué hora abren el domingo?» pide el HORARIO del negocio, no
+# las horas libres para cita.
+_HORARIO_DE_ATENCION = re.compile(
+    r"\b(abren|abres|abre|abris|abiertos?|abierta|cierran|cierras|cierra|cerrados?)\b"
+    r"|\bhorarios? de (atencion|servicio|trabajo)\b"
+    r"|\b(que|cual es (el|su|tu)|cuales son (los|sus|tus)|su|tu|el|dime (el|tu|su)) horario\b"
+    r"|\b(que dias|(hasta|desde|de|a) que hora) (atienden|atiendes|trabajan|trabajas|estan)\b"
+    r"|\b(atienden|atiendes|trabajan|trabajas) (el|los|en|hoy|manana|todos)\b"
+    r"|^\W*horarios?\W*$"
+)
+_HORAS_PARA_CITA = re.compile(r"\b(libres?|disponib\w*|espacios?|cupos?|citas?|otro horario)\b")
+
+
+def pregunta_horario_de_atencion(texto: str | None) -> bool:
+    plano = _sin_acentos(texto or "")
+    return bool(_HORARIO_DE_ATENCION.search(plano)) and not _HORAS_PARA_CITA.search(plano)
+
+
 _PREGUNTA_HORAS = re.compile(r"\bhoras\b|\bque hora\b|\bhorarios?\b|\bdisponib|\bespacio\b")
 _ERRORES_DE_CATALOGO = frozenset(
     {"falta_servicio", "servicio_desconocido", "recurso_desconocido", "recurso_no_da_servicio"}
@@ -909,7 +974,7 @@ _HORA_DICHA = re.compile(
 
 def _horas_del_cliente(texto: str) -> list[set[tuple[int, int]]]:
     """Las horas como las escribe un cliente: «a las 3», «3 de la tarde», «10am», «9:30»."""
-    plano = _sin_acentos(texto or "")
+    plano = _sin_acentos(_con_horas_en_numeros(texto or ""))
     out: list[set[tuple[int, int]]] = []
     for m in _HORA_DICHA.finditer(plano):
         if not (m.group(2) or m.group(3) or m.group(4) or m.group(0).startswith("a la")):
@@ -943,7 +1008,11 @@ def _nombra_dia(texto: str) -> bool:
 def _como_hora(textos: list[str], i: int) -> str:
     """El texto i; un número suelto justo después de preguntar horas es una hora («1» → «a las 1»)."""
     texto = textos[i] or ""
-    m = _NUMERO_SUELTO.match(texto)
+    suelto = texto
+    if _SOLO_LA_HORA.match(texto):  # «cuatro», «las cuatro y media»
+        solo = re.sub(r"^\W*(?:las?\s+)?", "", texto, flags=re.IGNORECASE)
+        suelto = _con_horas_en_numeros(f"a las {solo}").strip(" .!,")
+    m = _NUMERO_SUELTO.match(suelto)
     if m and any(
         _PREGUNTA_HORAS.search(_sin_acentos(x or "")) or _nombra_dia(x or "")
         for x in textos[max(0, i - 2) : i]
@@ -1271,7 +1340,30 @@ class ToolRuntime:
         await self._ctx.crm.put_ficha(self._crm_conv_id, ficha)
         return {"ok": True}
 
+    def _horario_en_conocimiento(self) -> bool:
+        """¿Preguntó el horario de atención, sin ir ya agendando, y el negocio lo tiene escrito?"""
+        if not self._textos_cliente or not pregunta_horario_de_atencion(self._textos_cliente[-1]):
+            return False
+        if _barbero_elegido(self._textos_elegidos()):
+            return False  # ya escogió con quién: habla de su cita
+        return bool(self._horas_del_conocimiento())
+
+    def _horas_del_conocimiento(self) -> set[tuple[int, int]]:
+        texto = f"{self._profile.kb_text or ''}\n{self._profile.instructions or ''}"
+        return {h for opciones in (*_horas_en_texto(texto), *_horas_del_cliente(texto)) for h in opciones}
+
     async def _propose_slots(self, args: dict[str, Any]) -> dict[str, Any]:
+        if self._horario_en_conocimiento():
+            return {
+                "ok": False,
+                "error": "pregunta_el_horario",
+                "detalle": (
+                    "Preguntó el HORARIO DE ATENCIÓN, no las horas libres: NO se le manda la "
+                    "agenda. Contéstale en una o dos frases con el horario que está en el "
+                    "conocimiento del negocio (solo el de este negocio). Si preguntó por un "
+                    "día, di el de ese día, o que ese día está cerrado."
+                ),
+            }
         fecha = _fecha_pedida(args.get("fecha"))
         if args.get("fecha") and fecha is None:
             return {
@@ -1815,6 +1907,19 @@ class ToolRuntime:
                     "cancelarla."
                 ),
             }
+        ultimo = (self._textos_cliente or [""])[-1] or ""
+        if ultimo and _plano(ultimo) == _plano(_nombre_cliente(args) or ""):
+            # Kora (26 dic, ensayo): daba su nombre y la cita quedaba reservada sin que
+            # hubiera dicho que sí.
+            return {
+                "ok": False,
+                "error": "falta_el_si",
+                "detalle": (
+                    "NO reservé: solo dio su nombre, todavía no dijo que sí. Pregúntale en un "
+                    "mensaje: «¿Te aparto <servicio> el <día> a las <hora>? Son <precio>.» y "
+                    "reserva cuando conteste que sí."
+                ),
+            }
         rehecha = await self._oferta_con_lo_elegido(args.get("start_utc"))
         if rehecha is not None:
             return rehecha
@@ -1958,7 +2063,14 @@ class ToolRuntime:
                 (s.start_utc.astimezone(tz).hour, s.start_utc.astimezone(tz).minute)
                 for s in await self._ctx.store.get_offered_slots(self._conv.id)
             }
+            if self._horario_en_conocimiento():
+                ofrecidas |= self._horas_del_conocimiento()
             if any(not (opciones & ofrecidas) for opciones in horas):
+                if self._horario_en_conocimiento():
+                    return (
+                        "da un horario que NO es el del negocio. Contéstale con el horario "
+                        "de atención que está en su conocimiento, sin cambiarlo"
+                    )
                 return (
                     "le ofreces horarios que NO salieron de la agenda. Llama "
                     "propose_slots (con servicio y recurso) y dile solo lo que te "

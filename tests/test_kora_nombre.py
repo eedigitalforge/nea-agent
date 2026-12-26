@@ -64,7 +64,7 @@ async def test_book_sin_nombre_del_cliente_no_reserva(respx_mock):
 
 
 async def test_book_con_nombre_del_cliente_lo_manda_a_la_ficha(respx_mock):
-    runtime, ctx = await _runtime(["a las 9", "Javier   Aguirre"])
+    runtime, ctx = await _runtime(["a las 9", "Javier   Aguirre", "sí"])
     # Antes de reservar se lee el catálogo (este negocio no agenda por servicio).
     respx_mock.get(f"{CRM_URL}/api/bot/availability").mock(
         return_value=httpx.Response(200, json={"slots": [], "query": None})
