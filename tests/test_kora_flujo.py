@@ -183,7 +183,7 @@ async def test_con_cita_ya_agendada_se_le_avisa_antes_de_las_tarjetas(respx_mock
     assert barberos.call_count == 0
     assert result["error"] == "ya_tiene_cita"
     texto = json.loads(envio.calls[0].request.content)["text"]
-    assert texto.startswith("¡Hola de nuevo, Eldin! Ya tenés una cita: miércoles 9 de diciembre, 2:00 p. m.")
+    assert texto.startswith("¡Hola de nuevo, Eldin! Ya tienes una cita: miércoles 9 de diciembre, 2:00 p. m.")
     # Barbería del tío: sin nombre de barbero.
     assert "— Afeitado con navaja 💈" in texto and "José" not in texto
     assert "moverla" in texto and "cancelarla" in texto

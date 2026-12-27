@@ -600,6 +600,89 @@ def _formas_del_servicio(servicio: str) -> list[str]:
     return [plano, *(f"{x}{u}{y}" for x, y in ((a, b), (b, a)) for u in (" y ", " con ", " mas ", " + ", "+"))]
 
 
+def _servicios_en(texto: str, validos: list[str]) -> list[str]:
+    """Los servicios del catálogo que nombra un texto («corte de niño» no es además «corte»)."""
+    plano = _sin_acentos(texto or "")
+    formas = sorted(
+        ((n, v) for v in validos if v and v.strip() for n in _formas_del_servicio(v) if n),
+        key=lambda x: -len(x[0]),
+    )
+    hallados: list[str] = []
+    for forma, servicio in formas:
+        if _palabra_en(forma, plano):
+            plano = plano.replace(forma, " | ")
+            if servicio not in hallados:
+                hallados.append(servicio)
+    return hallados
+
+
+def _el_mas_preciso(propuesto: str | None, dicho: str | None) -> str | None:
+    """Entre «Corte» y «Corte de niño», el completo: «tu corte del lunes» es una forma corta."""
+    if not propuesto or not dicho:
+        return propuesto or dicho
+    return dicho if _sin_acentos(propuesto) in _sin_acentos(dicho) else propuesto
+
+
+# Kora (27 dic, ensayo): a «¿Eres ChatGPT?» pasaba la conversación a una persona y
+# el chat quedaba en pausa.
+_TECNICA = re.compile(
+    r"\b(que|cual) (tipo de |clase de )?(programa|sistema|app|aplicacion|software|plataforma|modelo|ia|inteligencia artificial|bot) (es|usa\w*|utiliza\w*|tienen)\b"
+    r"|\b(con|en) (que|cual) (programa|sistema|app|aplicacion|software|plataforma|modelo|ia|inteligencia artificial|bot)\b"
+    r"|\b(como|con que|en que) (esta|fue|estas|fuiste) (hech|program|cread|desarrollad)\w*"
+    r"|\b(chat ?gpt|openai|claude|gemini|copilot|manychat|n8n)\b"
+    r"|\b(eres|es|sos) (un |una )?(robot|bot|ia|maquina|inteligencia artificial)\b"
+)
+
+
+def pregunta_tecnica(texto: str) -> bool:
+    return bool(_TECNICA.search(_sin_acentos(texto or "")))
+
+
+# Kora (27 dic, ensayo): «tocá el que te interese» en un negocio que pidió hablar de tú.
+_VOS_A_TU = {
+    "podés": "puedes", "querés": "quieres", "tenés": "tienes", "preferís": "prefieres",
+    "referís": "refieres", "decime": "dime", "sos": "eres", "venís": "vienes", "sabés": "sabes",
+    "necesitás": "necesitas", "llegás": "llegas", "escogés": "escoges", "elegís": "eliges",
+    "deseás": "deseas", "podás": "puedas", "querás": "quieras", "escribile": "escríbele",
+    "escribime": "escríbeme", "escribinos": "escríbenos", "confirmame": "confírmame",
+    "contame": "cuéntame", "contanos": "cuéntanos", "avisame": "avísame", "avisanos": "avísanos",
+    "pasame": "pásame", "mandame": "mándame", "mirá": "mira", "elegí": "elige",
+    "escogé": "escoge", "tocá": "toca", "escribí": "escribe", "vení": "ven",
+    "llegá": "llega", "esperá": "espera", "avisá": "avisa", "mandá": "manda", "pasá": "pasa",
+    "dejá": "deja", "probá": "prueba", "recordá": "recuerda", "confirmá": "confirma",
+    "fijate": "fíjate", "acordate": "acuérdate", "vos": "tú",
+}
+
+
+def hablar_de_tu(texto: str) -> str:
+    """Pasa a «tú» las palabras de «vos» que se le escaparon al modelo."""
+    def cambia(m: re.Match[str]) -> str:
+        nueva = _VOS_A_TU.get(m.group(0).lower())
+        if nueva is None:
+            return m.group(0)
+        return nueva[:1].upper() + nueva[1:] if m.group(0)[:1].isupper() else nueva
+
+    return re.sub(r"(?<![\w/@.])[^\W\d_]+(?![\w@])", cambia, texto or "")
+
+
+_NUMERO_DE_PRUEBA = re.compile(r"\bnumero es de prueba\b")
+
+
+def aviso_de_prueba(instrucciones: str | None) -> str | None:
+    """Mientras las instrucciones digan que el número es de prueba, la confirmación también."""
+    if not _NUMERO_DE_PRUEBA.search(_sin_acentos(instrucciones or "")):
+        return None
+    oficial = re.search(r"\+502 ?\d{4} ?\d{4}", instrucciones or "")
+    para_real = f" Para una cita real escribe al {oficial.group(0)}." if oficial else ""
+    return f"Recuerda: esta cita es de prueba.{para_real}"
+
+
+UNA_CITA_POR_CHAT = (
+    "Por este chat aparto una sola cita por cliente. Si necesitas otra, escríbeme «quiero hablar "
+    "con el barbero» y te paso con él."
+)
+
+
 def _servicio_dicho(textos: list[str], validos: list[str]) -> str | None:
     """El servicio del catálogo que el cliente nombró, o None.
 
@@ -881,7 +964,7 @@ _QUIERE_MOVER = re.compile(
     r"\bmover|\bmuev|\bcambi|\breagend|\breprogram|\badelant|\bpospon|\bpasar(la)? para"
     r"|\botr[oa] (cita|fecha|hora|dia|horario|barbero)"
 )
-MARCA_CITA_ACTIVA = "Ya tenés una cita:"
+MARCA_CITA_ACTIVA = "Ya tienes una cita:"  # el dueño pidió tú
 SIN_NOMBRE_DE_BARBERO = True  # barbería del tío: «No poner nombre» (dueño, 1 dic)
 
 
@@ -895,7 +978,7 @@ def _a_12(m: re.Match[str]) -> str:
 
 
 def texto_cita_activa(cita: dict[str, Any], nombre: str | None = None) -> str:
-    """«Ya tenés una cita: miércoles 9, 2:00 p. m. — Afeitado con navaja con José»."""
+    """«Ya tienes una cita: miércoles 9, 2:00 p. m. — Afeitado con navaja con José»."""
     label = _HORA_24.sub(_a_12, _texto(cita.get("label")) or "la que agendaste")
     servicio = _texto(cita.get("service"))
     recurso = _texto(cita.get("resource"))
@@ -908,7 +991,7 @@ def texto_cita_activa(cita: dict[str, Any], nombre: str | None = None) -> str:
     hola =f"¡Hola de nuevo, {nombre.split()[0]}! " if nombre and nombre.strip() else ""
     return (
         f"{hola}{MARCA_CITA_ACTIVA} {label}{detalle} 💈\n"
-        "¿Querés moverla a otro día u hora, o cancelarla?"
+        "¿Quieres moverla a otro día u hora, o cancelarla?"
     )
 
 
@@ -916,7 +999,8 @@ _DICE_CANCELADA = re.compile(
     r"\b(quedo|fue|ya esta|esta|ya quedo)\s+(cancelad|anulad)|\b(la|lo|ya la) cancele\b|\bcancele tu cita"
 )
 _PIDE_MENU = re.compile(r"servicio|menu|lista|precio|otro|cambi|que (tienen|hacen|ofrecen)")
-_PIDE_CANCELAR = re.compile(r"\bcancel|\banul|\bno (voy a|podre|puedo) (ir|llegar|asistir)")
+_QUIERE_PERSONA = re.compile(r"\b(hablar|persona|barbero|dueno|encargado|giuber)\b")
+_PIDE_CANCELAR = re.compile(r"\bcancel|\banul|\bno (voy a poder|voy a|podre|puedo) (ir|llegar|asistir)")
 # Kora (26 dic): «¿A qué hora abren el domingo?» pide el HORARIO del negocio, no
 # las horas libres para cita.
 _HORARIO_DE_ATENCION = re.compile(
@@ -1258,6 +1342,7 @@ class ToolRuntime:
         self.nombre_reservado: str | None = None
         self.cancelacion: str | None = None
         self.booking_confirmation: dict[str, Any] | None = None
+        self.pidio_otra_cita = False
         self.routed_out = False
         self.proposed = False
         # Kora: propose_slots sin fecha solo dio los días (se pregunta el día).
@@ -1890,10 +1975,19 @@ class ToolRuntime:
                     "apellido en esta conversación, volvé a llamar book_session "
                     "con ese nombre tal cual. Si no, pedíselo con esta idea: "
                     "«Para agendarte necesito tu nombre y apellido, ¿me los "
-                    "pasás?» (es obligatorio; nunca digas «cómo querés que "
+                    "pasas?» (es obligatorio; nunca digas «cómo quieres que "
                     "aparezca»). Cuando te lo escriba, volvé a llamar "
                     "book_session con el mismo start_utc y ese nombre."
                 ),
+            }
+        if self.booked:
+            # Kora (27 dic, ensayo): con un «sí» a dos citas reservaba las dos y la
+            # confirmación solo decía la última.
+            self.pidio_otra_cita = True
+            return {
+                "ok": False,
+                "error": "una_cita_por_cliente",
+                "detalle": "La primera SÍ quedó reservada; esta no. Va una cita por cliente y el sistema ya se lo explica.",
             }
         if self._cita_activa and not self.cancelacion:
             cual = _texto(self._cita_activa.get("label")) or "una cita por delante"
@@ -2095,7 +2189,7 @@ class ToolRuntime:
             # texto encima llegaría DESPUÉS y repetido.
             if self.callar_respuesta:
                 return ""
-            return text
+            return self._en_su_trato(text) or ""
         label = data.get("label") or "el horario acordado"
         servicio = data.get("service")
         # El texto es fijo (no lo redacta el modelo), así que tiene que hablar
@@ -2119,10 +2213,15 @@ class ToolRuntime:
             parts.append(f"También quedaron activados los recordatorios que {autorizaste}.")
         lugar = data.get("location") or {}
         if lugar.get("ubicacion") or lugar.get("maps_url"):
-            lineas = [f"📍 {lugar['ubicacion']}" if lugar.get("ubicacion") else "📍 Así llegás:"]
+            lineas = [f"📍 {lugar['ubicacion']}" if lugar.get("ubicacion") else "📍 Así llegas:"]
             if lugar.get("maps_url"):
                 lineas.append(str(lugar["maps_url"]))
             parts.append("\n".join(lineas))
+        if self.pidio_otra_cita:
+            parts.append(UNA_CITA_POR_CHAT)
+        aviso = aviso_de_prueba(self._profile.instructions)
+        if aviso:
+            parts.append(aviso)
         return "\n\n".join(parts)
 
     async def _horas_primero(
@@ -2143,7 +2242,7 @@ class ToolRuntime:
                 "pregunta_el_dia": True,
                 "instrucciones": (
                     "Todavía no sabes el día: en UNA frase pregúntale «¿Para qué "
-                    "día querés ver las horas?». NO le mandes servicios ni "
+                    "día quieres ver las horas?». NO le mandes servicios ni "
                     "barberos todavía. Cuando te diga el día, llama propose_slots "
                     "con fecha=AAAA-MM-DD (sin servicio)."
                 ),
@@ -2367,7 +2466,15 @@ class ToolRuntime:
             pass
         return []
 
-    async def _oferta_con_lo_elegido(self, start_utc: Any) -> dict[str, Any] | None:
+    async def _ultima_propuesta(self) -> str:
+        """Lo último que le escribió el agente antes de lo que acaba de contestar."""
+        mensajes = await self._ctx.store.recent_messages(self._conv.id, 12)
+        i = len(mensajes)
+        while i and mensajes[i - 1].role == "user":
+            i -= 1
+        return (mensajes[i - 1].content or "") if i and mensajes[i - 1].role == "assistant" else ""
+
+    async def _oferta_con_lo_elegido(self, start_utc: Any, de_la_cita: str | None = None) -> dict[str, Any] | None:
         """Antes de reservar: la oferta tiene que ser del servicio y barbero escogidos.
 
         Las horas de «horas primero» se consultan con un servicio de
@@ -2375,6 +2482,8 @@ class ToolRuntime:
         vuelve a consultar ESE día con lo que escogió el cliente (sin mandarle
         nada) y, si la hora sigue libre, se reserva sobre esa oferta. None =
         seguir con la reserva; un dict = no se reserva y por qué.
+
+        `de_la_cita`: al mover, el servicio de la cita que ya tiene.
         """
         textos = self._textos_cliente
         inicio = _parse_utc(str(start_utc or ""))
@@ -2382,7 +2491,20 @@ class ToolRuntime:
             return None
         servicios = await self._servicios_del_catalogo()
         elegidos = self._textos_elegidos()
-        servicio = _servicio_dicho(elegidos, servicios) if servicios else None
+        propuestos = _servicios_en(await self._ultima_propuesta(), servicios)
+        if len(propuestos) > 1:
+            return {
+                "ok": False,
+                "error": "un_servicio_por_cita",
+                "detalle": (
+                    f"NO reservé: le propusiste {' y '.join(propuestos)}, y aquí va UNA cita de UN "
+                    "servicio. Díselo en una frase y pregúntale cuál aparta; el otro lo ve con el barbero."
+                ),
+            }
+        # Kora (27 dic, ensayo): «corte para mi hijo» → «¿Te aparto Corte de niño…?» → «sí»
+        # quedaba como Corte. Manda el servicio al que dijo que sí.
+        dicho = de_la_cita or (_servicio_dicho(elegidos, servicios) if servicios else None)
+        servicio = _el_mas_preciso((propuestos or [None])[0], dicho)
         if not servicio:
             return None
         recurso = _barbero_elegido(elegidos)
@@ -2421,6 +2543,10 @@ class ToolRuntime:
             "slots": _slots_for_llm(slots),
         }
 
+    def _en_su_trato(self, texto: str | None) -> str | None:
+        de_tu = str(getattr(self._ctx.settings, "agent_trato", "") or "tu").strip().lower() == "tu"
+        return hablar_de_tu(texto) if texto and de_tu else texto
+
     async def _show_barbers(self, args: dict[str, Any]) -> dict[str, Any]:
         if self.barberos_mostrados:
             return {
@@ -2431,7 +2557,7 @@ class ToolRuntime:
         # El servicio solo filtra cuando el cliente YA lo escogió de la lista;
         # si el modelo lo supone, escondería a quien el cliente quería.
         servicio = _texto(args.get("servicio")) if self._servicio_escogido(args.get("servicio")) else None
-        saludo = _texto(args.get("saludo"))
+        saludo = self._en_su_trato(_texto(args.get("saludo")))
         # Kora (5 dic): tras cancelar, «Quiero una para el lunes» → «¡Hola de
         # nuevo, Eldin!» a media conversación.
         if saludo and self._textos_cliente is not None and len(
@@ -2506,7 +2632,7 @@ class ToolRuntime:
 
     async def _show_services(self, args: dict[str, Any]) -> dict[str, Any]:
         recurso = _texto(args.get("recurso"))
-        saludo = _texto(args.get("saludo"))
+        saludo = self._en_su_trato(_texto(args.get("saludo")))
         # Kora: la bienvenida va solo en el PRIMER mensaje. En vivo (1 dic), a
         # media conversación el cliente escribió «Corte» y le llegó otra vez
         # «¡Hola! Soy Kora…» con el menú.
@@ -2653,6 +2779,13 @@ class ToolRuntime:
         return out
 
     async def _reschedule_session(self, args: dict[str, Any]) -> dict[str, Any]:
+        # Kora (27 dic, ensayo): las horas se consultan con el primer servicio del
+        # catálogo, y al mover una de Corte + barba quedaba como Corte (35 min, Q35).
+        actual = _texto((self._cita_activa or {}).get("service"))
+        if actual:
+            rehecha = await self._oferta_con_lo_elegido(args.get("start_utc"), actual)
+            if rehecha is not None:
+                return rehecha
         chosen, error = await self._resolve_offered(args, "reschedule_session")
         if error is not None or chosen is None:
             return error or {"ok": False, "error": "slot_no_ofrecido"}
@@ -2746,6 +2879,20 @@ class ToolRuntime:
         return out
 
     def _handoff(self, args: dict[str, Any]) -> dict[str, Any]:
+        # El dueño (27 nov): cancelar se hace en ese momento, sin pasarlo a una persona.
+        cancelar = None if self.cancelacion else self._pide_cancelar()
+        if cancelar and not _QUIERE_PERSONA.search(_sin_acentos((self._textos_cliente or [""])[-1])):
+            return cancelar
+        if pregunta_tecnica((self._textos_cliente or [""])[-1]):
+            return {
+                "ok": False,
+                "error": "no_hace_falta",
+                "detalle": (
+                    "No pases la conversación por esto ni digas que alguien le va a escribir. Dile en "
+                    "una frase que eres el asistente de la barbería, que no das detalles técnicos, y "
+                    "pregúntale si le ayudas con una cita."
+                ),
+            }
         self.handoff_reason = str(args.get("reason") or "lead_request")
         return {
             "ok": True,

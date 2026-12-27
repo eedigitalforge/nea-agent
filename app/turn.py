@@ -714,16 +714,21 @@ async def run_turn(
     try:
         final_text = await _tool_loop(ctx, messages, runtime)
     except LlmExhausted as exc:
-        logger.error(
-            "turno %s: LLM agotó reintentos (%s) — silencio + handoff error",
-            identity,
-            exc,
-        )
-        await _safe_handoff(ctx, str(crm_conv_id), "error", turno)
-        await ctx.store.update_conversation(
-            conv.id, phase="cerrada", followup_due_at=None
-        )
-        return
+        if not _ya_le_llego_algo(runtime):
+            logger.error(
+                "turno %s: LLM agotó reintentos (%s) — silencio + handoff error",
+                identity,
+                exc,
+            )
+            await _safe_handoff(ctx, str(crm_conv_id), "error", turno)
+            await ctx.store.update_conversation(
+                conv.id, phase="cerrada", followup_due_at=None
+            )
+            return
+        # Kora (27 dic, ensayo): tras mandar el saludo con la lista, el modelo no
+        # tenía nada que agregar y la conversación quedaba en pausa desde el «Hola».
+        logger.warning("turno %s: el modelo no agregó nada (%s) — ya recibió lo de la herramienta", identity, exc)
+        final_text = ""
 
     # Última red antes de enviar: el modelo repitió un mensaje que el lead ya
     # tiene, o escribió una nota para sí mismo. Se le pide UNA vez más; si
@@ -748,10 +753,13 @@ async def run_turn(
             or await runtime.sin_respaldo(final_text)
             or cita_vieja.habla_de_la_vieja(final_text, desfase_cita)
         ):
-            logger.error("turno %s: la segunda respuesta tampoco sirve — silencio + handoff error", identity)
-            await _safe_handoff(ctx, str(crm_conv_id), "error", turno)
-            await ctx.store.update_conversation(conv.id, phase="cerrada", followup_due_at=None)
-            return
+            if not _ya_le_llego_algo(runtime):
+                logger.error("turno %s: la segunda respuesta tampoco sirve — silencio + handoff error", identity)
+                await _safe_handoff(ctx, str(crm_conv_id), "error", turno)
+                await ctx.store.update_conversation(conv.id, phase="cerrada", followup_due_at=None)
+                return
+            logger.warning("turno %s: la segunda respuesta tampoco sirve — se queda con lo que ya recibió", identity)
+            final_text = ""
 
     # Backstop determinista: al tercer strike el handoff SUCEDE, lo haya
     # llamado el modelo o no (la regla de negocio no depende de su humor).
@@ -768,8 +776,9 @@ async def run_turn(
         await ctx.store.add_message(conv.id, "assistant", previo)
 
     sent = False
-    if final_text and final_text.strip():
-        final_text = a_whatsapp(runtime.finalize_reply(final_text.strip()))
+    if (final_text and final_text.strip()) or runtime.booking_confirmation:
+        # Con cita hecha la confirmación es fija: sale aunque el modelo no escriba nada.
+        final_text = a_whatsapp(runtime.finalize_reply((final_text or "").strip()))
     if final_text and final_text.strip():
         sent = await _send(ctx, conv.id, str(crm_conv_id), final_text)
         if sent:
@@ -777,7 +786,7 @@ async def run_turn(
     # Kora: si canceló y el modelo no dijo nada (en vivo, 1 dic), el cliente
     # se entera igual.
     if not sent and runtime.cancelacion:
-        texto = f"Listo, tu cita de {runtime.cancelacion} quedó cancelada. ¿Querés agendar otra?"
+        texto = f"Listo, tu cita de {runtime.cancelacion} quedó cancelada. ¿Quieres agendar otra?"
         sent = await _send(ctx, conv.id, str(crm_conv_id), texto)
         if sent:
             await ctx.store.add_message(conv.id, "assistant", texto)
@@ -1030,6 +1039,12 @@ CORRIGE_RESPUESTA = (
 )
 
 
+# Kora (27 dic, ensayo): le llegó «La lista ya le llegó al cliente. Ahora espero a que escoja».
+_HABLA_DEL_CLIENTE = re.compile(
+    r"\b(al|el|del) (cliente|lead)\b|^\W*(p[ií]dele (que|su)|d[ií]le (que|en)|preg[uú]ntale|cont[eé]stale)\b", re.IGNORECASE
+)
+
+
 def _respuesta_invalida(texto: str | None, previos: list[str]) -> str | None:
     """Por qué este texto no puede salir, o None si puede.
 
@@ -1047,6 +1062,8 @@ def _respuesta_invalida(texto: str | None, previos: list[str]) -> str | None:
     plano = " ".join(a_whatsapp(texto).split())
     if re.fullmatch(r"[(\[].*[)\]]", plano):
         return "era una nota interna entre paréntesis"
+    if _HABLA_DEL_CLIENTE.search(plano):
+        return "hablaba DEL cliente en vez de hablarle A él; escríbele a él, de tú"
     # Un «¡Va!» o un «Perfecto 👍» pueden repetirse sin que nadie lo note; un
     # mensaje con contenido repetido entero, no.
     if len(plano) >= REPETICION_MIN and any(
@@ -1101,6 +1118,18 @@ def _nombre_de_ficha(context: dict[str, Any] | None) -> str | None:
     ficha = contact.get("ficha") or {}
     nombre = ficha.get("nombre") if isinstance(ficha, dict) else None
     return " ".join(str(nombre).split()) if isinstance(nombre, str) and nombre.strip() else None
+
+
+def _ya_le_llego_algo(runtime: ToolRuntime) -> bool:
+    """¿Una herramienta ya le mandó algo, o dejó hecha una cita que se confirma sola?"""
+    return bool(
+        runtime.textos_enviados
+        or runtime.servicios_mostrados
+        or runtime.barberos_mostrados
+        or runtime.lista_enviada
+        or runtime.booking_confirmation
+        or runtime.cancelacion
+    )
 
 
 async def _tool_loop(

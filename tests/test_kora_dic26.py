@@ -10,11 +10,16 @@ import pytest
 
 from app.profile import BusinessProfile
 from app.tools import (
+    UNA_CITA_POR_CHAT,
     ToolRuntime,
     _dijo_hora,
     _horas_del_cliente,
     _servicio_dicho,
+    _servicios_en,
+    aviso_de_prueba,
+    hablar_de_tu,
     pregunta_horario_de_atencion,
+    pregunta_tecnica,
 )
 from tests.conftest import make_ctx
 
@@ -81,3 +86,198 @@ async def test_dar_el_nombre_no_es_decir_que_si():
     rt = await _rt("Juan Pérez")
     r = await rt.execute("book_session", {"start_utc": "2027-03-08T22:00:00Z", "nombre": "Juan Pérez"})
     assert r["error"] == "falta_el_si"
+
+
+# --- 27 dic: ensayos con los datos de la barbería ------------------------------------------
+
+CATALOGO = ["Corte", "Corte + barba", "Corte de niño", "Cejas"]
+DE_PRUEBA = "- IMPORTANTE: este número es de PRUEBA. Para una cita real escriba al +502 4747 8681."
+
+
+@pytest.mark.parametrize(("texto", "espera"), [
+    ("¿Te aparto Corte de niño el lunes 28 a las 3:00 p. m. por Q35?", ["Corte de niño"]),
+    ("¿Te aparto el corte + barba mañana a las 4?", ["Corte + barba"]),
+    ("Corte (Q35) y cejas (Q20), ¿te las aparto?", ["Corte", "Cejas"]),
+    ("¿A qué hora te queda mejor?", []),
+])
+def test_servicios_de_la_propuesta(texto, espera):
+    assert sorted(_servicios_en(texto, CATALOGO)) == sorted(espera)
+
+
+async def _reserva(respx_mock, propuesta, cliente, instrucciones=""):
+    """El cliente contesta «sí» a `propuesta`; devuelve (runtime, servicios consultados, reservas)."""
+    from datetime import datetime, timezone
+
+    import httpx
+
+    from app.state import OfferedSlot
+    from tests.conftest import CRM_CONV_ID, CRM_URL
+
+    ctx = make_ctx()
+    conv = await ctx.store.get_or_create_conversation("x")
+    hora = datetime(2027, 3, 8, 21, 0, tzinfo=timezone.utc)
+    await ctx.store.replace_offered_slots(
+        conv.id, [OfferedSlot(conversation_id=conv.id, start_utc=hora, end_utc=None, label="lunes 8 de marzo, 3:00 p. m.")]
+    )
+    for t in cliente:
+        await ctx.store.add_message(conv.id, "user", t)
+    await ctx.store.add_message(conv.id, "assistant", propuesta)
+    await ctx.store.add_message(conv.id, "user", "sí")
+    pedidos = []
+
+    def agenda(req):
+        p = req.url.params
+        if "service" not in p:
+            return httpx.Response(422, json={"error": {"code": "service_required"}, "services": CATALOGO})
+        pedidos.append(p["service"])
+        return httpx.Response(200, json={"slots": [{"startUtc": "2027-03-08T21:00:00Z", "label": "lunes 8 de marzo, 3:00 p. m."}]})
+
+    respx_mock.get(f"{CRM_URL}/api/bot/availability").mock(side_effect=agenda)
+    respx_mock.put(f"{CRM_URL}/api/bot/ficha").mock(return_value=httpx.Response(200, json={}))
+    reservas = respx_mock.post(f"{CRM_URL}/api/bot/bookings").mock(
+        return_value=httpx.Response(201, json={"bookingId": "b", "label": "x", "service": "Corte"})
+    )
+    textos = [*cliente, "sí"]
+    rt = ToolRuntime(
+        ctx, conv, CRM_CONV_ID, profile=BusinessProfile(instructions=instrucciones), textos_cliente=textos, textos_flujo=textos
+    )
+    return rt, pedidos, reservas
+
+
+RESERVA = {"start_utc": "2027-03-08T21:00:00Z", "dia_confirmado": "sí", "nombre": "Mateo López"}
+
+
+async def test_reserva_el_servicio_al_que_dijo_que_si(respx_mock):
+    rt, pedidos, _ = await _reserva(
+        respx_mock, "¿Te aparto Corte de niño el lunes 8 a las 3:00 p. m. por Q35?", ["corte para mi hijo", "Mateo López"]
+    )
+    assert (await rt.execute("book_session", RESERVA))["ok"] is True
+    assert pedidos[-1] == "Corte de niño"
+
+
+@pytest.mark.parametrize("propuesta", [
+    "¿Te muevo tu corte + barba al lunes 8 a las 3:00 p. m.?",
+    "¿Te muevo tu corte al lunes 8 a las 3:00 p. m.?",
+    "¿La muevo al lunes 8 a las 3:00 p. m.?",
+])
+async def test_al_mover_se_queda_el_mismo_servicio(respx_mock, propuesta):
+    import httpx
+
+    from tests.conftest import CRM_URL
+
+    rt, pedidos, _ = await _reserva(respx_mock, propuesta, ["muévela para el lunes a las 3"])
+    rt._cita_activa = {"id": "b", "label": "martes 9, 10:00 a. m.", "service": "Corte + barba"}
+    respx_mock.patch(f"{CRM_URL}/api/bot/bookings").mock(
+        return_value=httpx.Response(200, json={"bookingId": "b", "label": "x", "service": "Corte + barba"})
+    )
+    assert (await rt.execute("reschedule_session", RESERVA))["ok"] is True
+    assert pedidos[-1] == "Corte + barba"
+
+
+async def test_lo_que_escogio_de_la_lista_no_se_acorta(respx_mock):
+    rt, pedidos, _ = await _reserva(
+        respx_mock, "¿Te aparto el corte el lunes 8 a las 3:00 p. m.?", ["Corte de niño", "Mateo López"]
+    )
+    assert (await rt.execute("book_session", RESERVA))["ok"] is True
+    assert pedidos[-1] == "Corte de niño"
+
+
+async def test_dos_servicios_no_se_reservan_juntos(respx_mock):
+    rt, _, reservas = await _reserva(
+        respx_mock, "Corte (Q35) y cejas (Q20) el lunes 8 a las 3:00 p. m. ¿Te las aparto?", ["corte y cejas", "Mateo López"]
+    )
+    assert (await rt.execute("book_session", RESERVA))["error"] == "un_servicio_por_cita"
+    assert reservas.call_count == 0
+
+
+async def test_una_sola_cita_y_la_confirmacion_lo_explica(respx_mock):
+    rt, _, reservas = await _reserva(
+        respx_mock, "Dos cortes el lunes 8, a las 3:00 y a las 4:00 p. m. ¿Los aparto?", ["dos cortes", "Mateo López"], DE_PRUEBA
+    )
+    assert (await rt.execute("book_session", RESERVA))["ok"] is True
+    otra = await rt.execute("book_session", {**RESERVA, "start_utc": "2027-03-08T22:00:00Z"})
+    assert otra["error"] == "una_cita_por_cliente" and reservas.call_count == 1
+    texto = rt.finalize_reply("listas las dos")
+    assert UNA_CITA_POR_CHAT in texto
+    assert "esta cita es de prueba. Para una cita real escribe al +502 4747 8681." in texto
+
+
+def test_habla_de_tu():
+    assert hablar_de_tu("Tocá el que te interese, ¿querés?") == "Toca el que te interese, ¿quieres?"
+    assert hablar_de_tu("Corte de José: Q35") == "Corte de José: Q35"
+    assert hablar_de_tu("Llegá 5 minutitos antes; ahí está Giuber.") == "Llega 5 minutitos antes; ahí está Giuber."
+
+
+@pytest.mark.parametrize(("texto", "mala"), [
+    ("La lista ya le llegó al cliente. Ahora espero a que escoja el servicio.", True),
+    ("Pídele que toque «Elegir».", True),
+    ("Ya te mandé las horas del martes. ¿A cuál te queda mejor?", False),
+    ("Dile a tu hermano que llegue 5 minutos antes 😊", False),
+])
+def test_no_sale_una_nota_interna(texto, mala):
+    from app.turn import _respuesta_invalida
+
+    assert bool(_respuesta_invalida(texto, [])) is mala
+
+
+def test_sin_numero_de_prueba_no_hay_aviso():
+    assert aviso_de_prueba("Atiendes el WhatsApp de la barbería.") is None
+    assert aviso_de_prueba(None) is None
+
+
+@pytest.mark.parametrize(("texto", "espera"), [
+    ("¿Eres ChatGPT?", True),
+    ("¿Con qué programa está hecho esto?", True),
+    ("¿eres un robot?", True),
+    ("quiero hablar con el barbero", False),
+    ("¿me pasas el código QR?", False),
+])
+async def test_la_pregunta_tecnica_no_pausa_el_chat(texto, espera):
+    assert pregunta_tecnica(texto) is espera
+    rt = await _rt(texto)
+    r = await rt.execute("handoff", {"reason": "cliente"})
+    assert (rt.handoff_reason is None) is espera and r["ok"] is not espera
+
+
+@pytest.mark.parametrize(("texto", "pasa"), [
+    ("cancela mi cita", False),
+    ("ya no voy a poder ir", False),
+    ("quiero cancelar, pero prefiero hablar con el barbero", True),
+])
+async def test_cancelar_no_se_pasa_a_una_persona(texto, pasa):
+    rt = await _rt(texto)
+    r = await rt.execute("handoff", {"reason": "cliente"})
+    assert r["ok"] is pasa and (rt.handoff_reason is not None) is pasa
+
+
+async def test_si_ya_le_llego_la_lista_y_la_ia_calla_no_se_pausa(ctx, client, respx_mock):
+    import asyncio
+
+    import httpx
+
+    from app.llm import LlmExhausted, LlmReply, ToolCall
+    from tests.conftest import CRM_URL, mock_crm_basics, wa_body
+
+    routes = mock_crm_basics(respx_mock)
+    lista = respx_mock.post(f"{CRM_URL}/api/bot/servicios").mock(
+        return_value=httpx.Response(200, json={"servicios": CATALOGO, "barbero": None})
+    )
+    respx_mock.get(f"{CRM_URL}/api/bot/availability").mock(
+        return_value=httpx.Response(422, json={"error": {"code": "service_required"}, "services": CATALOGO})
+    )
+    original, vueltas = ctx.llm.complete, []
+
+    async def complete(*a, **k):
+        vueltas.append(1)
+        if len(vueltas) == 1:
+            return LlmReply(content=None, tool_calls=[ToolCall(id="s", name="show_services", arguments={"saludo": "¡Hola!"})])
+        raise LlmExhausted("respuesta vacía")
+
+    ctx.llm.complete = complete
+    await client.post("/webhook", content=wa_body(text="hola"))
+    await asyncio.sleep(0.3)
+    ctx.llm.complete = original
+    assert lista.call_count == 1 and len(vueltas) == 2
+    assert routes["handoff"].call_count == 0
+    conv = next(iter(ctx.store.conversations.values()))
+    assert conv.phase != "cerrada"

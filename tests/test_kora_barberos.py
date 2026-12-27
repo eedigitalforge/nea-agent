@@ -151,7 +151,10 @@ async def test_cliente_que_vuelve_saludo_antes_de_las_tarjetas(respx_mock):
     saludo = "¡Hola de nuevo, Eldin! ¿Con qué barbero querés que te atendamos?"
     res = await rt.execute("show_barbers", {"saludo": saludo})
     assert res["saludo_enviado"] is True
-    assert json.loads(ruta.calls[0].request.content) == {"conversationId": CRM_CONV_ID, "saludo": saludo}
+    # 27 dic: el dueño pidió tú; el «querés» del modelo se corrige.
+    assert json.loads(ruta.calls[0].request.content) == {
+        "conversationId": CRM_CONV_ID, "saludo": saludo.replace("querés", "quieres")
+    }
     assert rt.finalize_reply("¡Hola de nuevo!") == ""
     # el nombre guardado vale para reservar sin volver a pedirlo
     assert rt._nombre_valido("eldin arita") is True
