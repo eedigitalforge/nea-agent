@@ -998,6 +998,11 @@ def texto_cita_activa(cita: dict[str, Any], nombre: str | None = None) -> str:
     )
 
 
+# Sobre texto sin acentos.
+_DICE_QUE_YA_QUEDO = re.compile(
+    r"\bquedo (?:movid|cambiad|reagendad|reprogramad|pasad|agendad|apartad|reservad|confirmad)"
+    r"|\b(?:fue|ha sido) (?:movid|cambiad|reagendad|reprogramad)|\bla movi\b|\bya (?:te )?la (?:cambie|pase|reagende)\b"
+)
 _DICE_CANCELADA = re.compile(
     r"\b(quedo|fue|ya esta|esta|ya quedo)\s+(cancelad|anulad)|\b(la|lo|ya la) cancele\b|\bcancele tu cita"
 )
@@ -2180,6 +2185,21 @@ class ToolRuntime:
             out["presencial"] = True
         return out
 
+    def _es_la_cita_que_tiene(self, texto: str) -> bool:
+        """¿Habla de la cita que SÍ está en la agenda (misma hora y mismo día)?"""
+        label = _texto((self._cita_activa or {}).get("label")) or ""
+        hora = _HORA_EN_LABEL.search(label)
+        if not hora:
+            return False
+        h, mm, ap = int(hora.group(1)), int(hora.group(2)), hora.group(3).lower()
+        if not any(((h % 12) + (12 if ap == "p" else 0), mm) in x for x in _horas_del_cliente(texto)):
+            return False
+        dias, fechas = _dias_nombrados(texto), {m.group(0).lower() for m in _FECHA_EN_TEXTO.finditer(texto)}
+        fecha = _FECHA_EN_TEXTO.search(label)
+        return (not dias or bool(dias & _dias_nombrados(label))) and (
+            not fechas or not fecha or fecha.group(0).lower() in fechas
+        )
+
     async def sin_respaldo(self, texto: str | None) -> str | None:
         """Kora: por qué este texto promete algo que no pasó, o None.
 
@@ -2200,6 +2220,19 @@ class ToolRuntime:
                 "no, pregúntale. Nunca digas que quedó si la herramienta no lo hizo"
             )
         ultimo = _sin_acentos((self._textos_cliente or [""])[-1] or "")
+        if (
+            _DICE_QUE_YA_QUEDO.search(_sin_acentos(texto))
+            and (_DICE_QUE_SI.search(ultimo) or _QUIERE_MOVER.search(ultimo))
+            and not self._es_la_cita_que_tiene(texto)
+        ):
+            # Kora (28 dic, ensayo): «¿Te muevo… al miércoles?» → «Sí» → «quedó movida»,
+            # sin llamar la herramienta: la agenda seguía en el martes.
+            return (
+                "dice que la cita ya quedó, pero en este turno NO se movió ni se reservó nada. "
+                "Si el cliente dijo que sí a la hora que le ofreciste, llama "
+                "reschedule_session (o book_session si no tenía cita) ahora; si no, "
+                "pregúntale. Nunca digas que quedó si la herramienta no lo hizo"
+            )
         if (
             not self.cancelacion
             and _PIDE_CANCELAR.search(ultimo)

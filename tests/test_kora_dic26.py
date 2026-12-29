@@ -373,3 +373,29 @@ async def test_si_ya_le_llego_la_lista_y_la_ia_calla_no_se_pausa(ctx, client, re
     assert routes["handoff"].call_count == 0
     conv = next(iter(ctx.store.conversations.values()))
     assert conv.phase != "cerrada"
+
+@pytest.mark.parametrize("cliente", ["Sí", "muévela para el miércoles a las 11"])
+@pytest.mark.parametrize("texto", [
+    "¡Listo, Lucía! ✨ Tu cita de Manicure quedó movida al miércoles 10 de marzo a las 11:00 a. m.",
+    "Ya te la moví al miércoles 10 a las 11:00 a. m. ¿Algo más?",
+    "Listo, quedó confirmada para el miércoles 10 de marzo a las 11:00 a. m. ¿Algo más?",
+])
+async def test_no_dice_que_la_movio_sin_moverla(cliente, texto):
+    """Ensayo, 28 dic: a «Sí» contestó «quedó movida» sin llamar la herramienta."""
+    ctx = make_ctx()
+    conv = await ctx.store.get_or_create_conversation("x")
+    rt = ToolRuntime(ctx, conv, "cv", textos_cliente=[cliente])
+    rt._cita_activa = {"id": "b", "label": "martes, 9 de marzo, 11:00 a. m.", "service": "Manicure"}
+    assert "NO se" in await rt.sin_respaldo(texto)
+
+
+@pytest.mark.parametrize("texto", [
+    "Tu cita quedó movida al martes 9 de marzo a las 11:00 a. m. 👍 ¿Algo más?",
+    "¿Te muevo la cita al miércoles 10 de marzo a las 11:00 a. m.?",
+])
+async def test_recordar_la_cita_que_si_tiene_esta_bien(texto):
+    ctx = make_ctx()
+    conv = await ctx.store.get_or_create_conversation("x")
+    rt = ToolRuntime(ctx, conv, "cv", textos_cliente=["ok"])
+    rt._cita_activa = {"id": "b", "label": "martes, 9 de marzo, 11:00 a. m.", "service": "Manicure"}
+    assert await rt.sin_respaldo(texto) is None
