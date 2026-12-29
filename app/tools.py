@@ -1235,6 +1235,32 @@ def _se_menciona_hora(slot: OfferedSlot, texto: str) -> bool:
     return any(re.search(f, texto, re.IGNORECASE) for f in formas)
 
 
+_FECHA_EN_TEXTO = re.compile(
+    r"(?<!\d)(\d{1,2}) de (enero|febrero|marzo|abril|mayo|junio|julio|agosto|sep?tiembre|octubre|noviembre|diciembre)\b",
+    re.IGNORECASE,
+)
+_SOLO_SALUDO = re.compile(
+    r"^\W*(?:hola+|buenas|buenos dias|buen dia|buenas tardes|buenas noches|que tal|saludos)"
+    r"(?:\W+(?:buenas|buenos dias|buen dia|buenas tardes|buenas noches|tardes|noches|que tal))*\W*$"
+)
+_CITA_CERRADA = re.compile(r"\bqued(?:ó|o) (?:confirmada|movida|cancelada|agendada|reservada)\b", re.IGNORECASE)
+_DICE_QUE_SI = re.compile(
+    r"^\W*(?:s[ií]+|sip|simon|claro|dale|va|vaya|ok(?:ay|ey)?|bueno|perfecto|listo|correcto|exacto|confirmo|"
+    r"confirmado|de una|por favor|esta bien|me parece|hagale|cabal|afirmativo|asi)\b"
+)
+
+
+def _dijo_esa_hora(slot: OfferedSlot, texto: str, tz: ZoneInfo) -> bool:
+    """¿El texto nombra la hora de este slot como la escribe la gente? («a las 11», «11»)."""
+    local = slot.start_utc.astimezone(tz)
+    suelto = _NUMERO_SUELTO.match(texto or "")
+    if suelto:
+        texto = f"a las {suelto.group(1)}"
+    return _se_menciona_hora(slot, (texto or "").lower()) or any(
+        (local.hour, local.minute) in h for h in _horas_del_cliente(texto)
+    )
+
+
 def _lo_prometido(
     offered: list[OfferedSlot], bot_text: str
 ) -> list[OfferedSlot]:
@@ -1243,8 +1269,19 @@ def _lo_prometido(
     Filtra por hora; si quedan varios, por día («1 de octubre») y por
     recurso («con Marcos») cuando el mensaje los menciona.
     """
+    # Kora (28 dic, en vivo): la cita quedó «confirmada para el martes 29, 4:00 p. m.»,
+    # el cliente pidió «muévela para el miércoles a las 11» y se movió al miércoles a
+    # las 4:00. Una cita ya cerrada no es una propuesta, y la de otro día tampoco.
+    if _CITA_CERRADA.search(bot_text):
+        return []
     texto = bot_text.lower()
     cands = [s for s in offered if _se_menciona_hora(s, texto)]
+    fechas = {m.group(0).lower() for m in _FECHA_EN_TEXTO.finditer(texto)}
+    if fechas:
+        cands = [
+            s for s in cands
+            if not (m := _FECHA_EN_TEXTO.search(s.label)) or m.group(0).lower() in fechas
+        ]
     for patron in (_DIA_EN_LABEL, _CON_EN_LABEL):
         if len(cands) <= 1:
             break
@@ -1441,6 +1478,13 @@ class ToolRuntime:
         return {h for opciones in (*_horas_en_texto(texto), *_horas_del_cliente(texto)) for h in opciones}
 
     async def _propose_slots(self, args: dict[str, Any]) -> dict[str, Any]:
+        # Kora (28 dic, ensayo): a «Hola» le mandó el menú Y las horas de mañana.
+        if self._textos_cliente and _SOLO_SALUDO.match(_sin_acentos(self._textos_cliente[-1])):
+            return {
+                "ok": False,
+                "error": "solo_saludo",
+                "detalle": "El cliente solo saludó y no ha pedido horas: NO le mandes horarios. Salúdalo y pregúntale en qué le ayudas.",
+            }
         if self._horario_en_conocimiento():
             return {
                 "ok": False,
@@ -1880,11 +1924,12 @@ class ToolRuntime:
             return chosen, None
         # Lo que el lead escribió DESPUÉS de esa propuesta (y su cita textual)
         # manda: si pidió otra hora, esa es la buena.
-        del_lead = " ".join(
-            m.content for m in recientes
+        del_lead = [
+            m.content or "" for m in recientes
             if m.role == "user" and m.id > ultimo_bot.id
-        ) + " " + str(args.get("dia_confirmado") or "")
-        if _se_menciona_hora(chosen, del_lead.lower()):
+        ] + [str(args.get("dia_confirmado") or "")]
+        tz = _zona_del_negocio(self._ctx)
+        if any(_dijo_esa_hora(chosen, t, tz) for t in del_lead):
             return chosen, None
         if len(prometidos) == 1:
             logger.warning(
@@ -1899,6 +1944,38 @@ class ToolRuntime:
             "error": "slot_distinto_al_prometido",
             "detalle": "el lead aceptó uno de los horarios de tu último mensaje; usa el start_utc de ese",
             "slots_ofrecidos": _slots_for_llm(prometidos),
+        }
+
+    async def _falta_el_si(self, start_utc: Any, pregunta: str) -> dict[str, Any] | None:
+        """Kora (28 dic, en vivo): movió la cita sin preguntar «¿Te la muevo…?».
+
+        Pasa si el agente le propuso ESA hora en su último mensaje, o si el
+        cliente contestó que sí. None = se puede seguir.
+        """
+        if not self._textos_cliente:
+            return None
+        inicio = _parse_utc(str(start_utc or ""))
+        offered = await self._ctx.store.get_offered_slots(self._conv.id)
+        slot = next((s for s in offered if s.start_utc == inicio), None)
+        if slot is None:
+            return None  # lo resuelve _resolve_offered
+        if _DICE_QUE_SI.search(_sin_acentos(self._textos_cliente[-1])):
+            return None
+        propuesta = await self._ultima_propuesta()
+        if (
+            "?" in propuesta
+            and not _CITA_CERRADA.search(propuesta)
+            and _dijo_esa_hora(slot, propuesta, _zona_del_negocio(self._ctx))
+        ):
+            return None
+        return {
+            "ok": False,
+            "error": "falta_el_si",
+            "detalle": (
+                "Todavía NO hice el cambio: falta que el cliente diga que sí. Esa hora SÍ está "
+                f"libre. Pregúntale en UN solo mensaje: «{pregunta} {slot.label}?» y vuelve a "
+                "llamar esta herramienta con el mismo start_utc cuando conteste que sí."
+            ),
         }
 
     def _sin_agenda(self) -> dict[str, Any]:
@@ -2789,6 +2866,11 @@ class ToolRuntime:
             rehecha = await self._oferta_con_lo_elegido(args.get("start_utc"), actual)
             if rehecha is not None:
                 return rehecha
+        falta = await self._falta_el_si(
+            args.get("start_utc"), f"¿Te muevo tu cita{' de ' + actual if actual else ''} al"
+        )
+        if falta is not None:
+            return falta
         chosen, error = await self._resolve_offered(args, "reschedule_session")
         if error is not None or chosen is None:
             return error or {"ok": False, "error": "slot_no_ofrecido"}

@@ -174,6 +174,96 @@ async def test_al_mover_se_queda_el_mismo_servicio(respx_mock, propuesta):
     assert pedidos[-1] == "Corte + barba"
 
 
+async def _mover(respx_mock, propuesta, cliente, elegida="2027-03-10T17:00:00Z"):
+    """Cita del martes 9, 4:00 p. m.; el miércoles 10 están libres las 11 y las 4."""
+    import json
+
+    import httpx
+
+    from tests.conftest import CRM_CONV_ID, CRM_URL
+
+    ctx = make_ctx()
+    conv = await ctx.store.get_or_create_conversation("x")
+    libres = [
+        {"startUtc": "2027-03-10T17:00:00Z", "label": "miércoles, 10 de marzo, 11:00 a. m."},
+        {"startUtc": "2027-03-10T22:00:00Z", "label": "miércoles, 10 de marzo, 4:00 p. m."},
+    ]
+
+    def agenda(req):
+        if "service" not in req.url.params:
+            return httpx.Response(422, json={"error": {"code": "service_required"}, "services": CATALOGO})
+        return httpx.Response(200, json={"slots": libres})
+
+    respx_mock.get(f"{CRM_URL}/api/bot/availability").mock(side_effect=agenda)
+    respx_mock.put(f"{CRM_URL}/api/bot/ficha").mock(return_value=httpx.Response(200, json={}))
+    patch = respx_mock.patch(f"{CRM_URL}/api/bot/bookings").mock(
+        return_value=httpx.Response(200, json={"bookingId": "b", "label": "x", "service": "Corte + barba"})
+    )
+    await ctx.store.add_message(conv.id, "assistant", propuesta)
+    await ctx.store.add_message(conv.id, "user", cliente)
+    rt = ToolRuntime(ctx, conv, CRM_CONV_ID, textos_cliente=[cliente], textos_flujo=[cliente])
+    rt._cita_activa = {"id": "b", "label": "martes, 9 de marzo, 4:00 p. m.", "service": "Corte + barba"}
+    r = await rt.execute("reschedule_session", {"start_utc": elegida, "dia_confirmado": cliente})
+    return r, [json.loads(c.request.content)["startUtc"] for c in patch.calls]
+
+
+CONFIRMADA = "Listo, tu cita de Corte + barba quedó confirmada para mañana martes, 9 de marzo, 4:00 p. m."
+
+
+@pytest.mark.parametrize("antes", [CONFIRMADA, "Tu cita es el martes, 9 de marzo, a las 4:00 p. m. ¿Quieres cambiar algo?"])
+async def test_muevela_a_las_11_no_la_pasa_a_las_4(respx_mock, antes):
+    """En vivo, 28 dic: se movió al día nuevo con la hora vieja y sin preguntar."""
+    r, movidas = await _mover(respx_mock, antes, "muévela para el miércoles a las 11")
+    assert r["error"] == "falta_el_si" and movidas == []
+    assert "11:00 a. m." in r["detalle"] and "Corte + barba" in r["detalle"]
+
+
+async def test_se_mueve_a_la_hora_propuesta_cuando_dice_que_si(respx_mock):
+    pregunta = "¿Te muevo tu Corte + barba al miércoles, 10 de marzo, a las 11:00 a. m.?"
+    r, movidas = await _mover(respx_mock, pregunta, "sí")
+    assert r["ok"] is True and movidas == ["2027-03-10T17:00:00Z"]
+
+
+async def test_el_si_corrige_a_la_hora_propuesta(respx_mock):
+    pregunta = "¿Te muevo tu Corte + barba al miércoles, 10 de marzo, a las 11:00 a. m.?"
+    r, movidas = await _mover(respx_mock, pregunta, "sí", elegida="2027-03-10T22:00:00Z")
+    assert r["ok"] is True and movidas == ["2027-03-10T17:00:00Z"]
+
+
+@pytest.mark.parametrize("texto", ["Hola", "Buenas tardes 👋", "hola, buenos días"])
+async def test_un_saludo_no_manda_horas(texto):
+    rt = await _rt(texto)
+    assert (await rt.execute("propose_slots", {"servicio": "Corte"}))["error"] == "solo_saludo"
+
+
+def test_un_saludo_con_pregunta_si_pasa():
+    from app.tools import _SOLO_SALUDO
+
+    assert not _SOLO_SALUDO.match("hola, que horas tienes para manana?")
+
+
+async def test_una_respuesta_colgada_vence_y_se_reintenta():
+    """La IA abre la respuesta y no la termina: el segundo intento sí contesta."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from app.llm import OpenAiLlm
+
+    llm = OpenAiLlm("k", "m", base_url="http://llm.test/v1", timeout=0.05)
+    llamadas = []
+
+    async def crear(**kw):
+        llamadas.append(1)
+        if len(llamadas) == 1:
+            await asyncio.sleep(30)
+        return "listo"
+
+    llm._client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=crear)))
+    with pytest.raises(TimeoutError, match="sin respuesta completa"):
+        await llm._chat(model="m")
+    assert await llm._chat(model="m") == "listo"
+
+
 async def test_lo_que_escogio_de_la_lista_no_se_acorta(respx_mock):
     rt, pedidos, _ = await _reserva(
         respx_mock, "¿Te aparto el corte el lunes 8 a las 3:00 p. m.?", ["Corte de niño", "Mateo López"]

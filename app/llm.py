@@ -115,6 +115,8 @@ class OpenAiLlm:
             timeout=timeout,
             max_retries=0,
         )
+        # Un segundo más que el del cliente: si no llega nada, vence aquel primero.
+        self._timeout = timeout + 1.0
         self._model = model
         self._transcribe_model = transcribe_model
         # Los dos ajustes de velocidad. Se deciden una vez, aqui, y viajan en
@@ -130,6 +132,21 @@ class OpenAiLlm:
         # Contadores de uso (para el bench de costos del 002): tokens reales
         # reportados por el proveedor, acumulados por instancia.
         self.usage = {"prompt": 0, "cached": 0, "completion": 0, "llamadas": 0}
+
+    async def _chat(self, **kwargs: Any) -> Any:
+        """Una llamada de chat con límite TOTAL de tiempo.
+
+        Kora (28 dic, ensayo): el `timeout` del cliente se cuenta entre un dato
+        y otro. OpenRouter contesta 200 y manda espacios para no cortar la
+        conexión, así que una respuesta colgada nunca vencía y el cliente se
+        quedaba esperando.
+        """
+        try:
+            return await asyncio.wait_for(
+                self._client.chat.completions.create(**kwargs), timeout=self._timeout
+            )
+        except asyncio.TimeoutError as exc:
+            raise TimeoutError(f"sin respuesta completa en {self._timeout:g} s") from exc
 
     async def transcribe(
         self, data: bytes, mime: str, filename: str = "audio.ogg"
@@ -189,7 +206,7 @@ class OpenAiLlm:
 
         for attempt in range(2):
             try:
-                resp = await self._client.chat.completions.create(
+                resp = await self._chat(
                     model=self._transcribe_model,
                     messages=[
                         {
@@ -286,7 +303,7 @@ class OpenAiLlm:
                 extra = self._extras()
                 if extra:
                     kwargs["extra_body"] = extra
-                resp = await self._client.chat.completions.create(
+                resp = await self._chat(
                     model=self._model, messages=messages, **kwargs
                 )
                 u = getattr(resp, "usage", None)

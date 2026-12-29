@@ -72,7 +72,8 @@ def sin_backoff(monkeypatch):
     async def instantaneo(_segundos: float) -> None:
         return None
 
-    monkeypatch.setattr(llm_mod, "asyncio", SimpleNamespace(sleep=instantaneo))
+    falso = SimpleNamespace(sleep=instantaneo, wait_for=asyncio.wait_for, TimeoutError=asyncio.TimeoutError)
+    monkeypatch.setattr(llm_mod, "asyncio", falso)
 
 
 # ── La configuración ──────────────────────────────────────────────────────
