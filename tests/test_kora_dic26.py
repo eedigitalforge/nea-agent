@@ -205,6 +205,8 @@ async def test_una_sola_cita_y_la_confirmacion_lo_explica(respx_mock):
 def test_habla_de_tu():
     assert hablar_de_tu("Tocá el que te interese, ¿querés?") == "Toca el que te interese, ¿quieres?"
     assert hablar_de_tu("Corte de José: Q35") == "Corte de José: Q35"
+    assert hablar_de_tu("¿Qué quieres para vos?") == "¿Qué quieres para ti?"
+    assert hablar_de_tu("Giuber lo ve con vos, ¿y vos?") == "Giuber lo ve contigo, ¿y tú?"
     assert hablar_de_tu("Llegá 5 minutitos antes; ahí está Giuber.") == "Llega 5 minutitos antes; ahí está Giuber."
 
 

@@ -662,7 +662,10 @@ def hablar_de_tu(texto: str) -> str:
             return m.group(0)
         return nueva[:1].upper() + nueva[1:] if m.group(0)[:1].isupper() else nueva
 
-    return re.sub(r"(?<![\w/@.])[^\W\d_]+(?![\w@])", cambia, texto or "")
+    # «para vos» es «para ti», no «para tú» (27 dic, ensayo).
+    texto = re.sub(r"\b([Cc])on vos\b", r"\1ontigo", texto or "")
+    texto = re.sub(r"\b(para|a|de|por|sin|en|hacia|sobre) vos\b", r"\1 ti", texto, flags=re.IGNORECASE)
+    return re.sub(r"(?<![\w/@.])[^\W\d_]+(?![\w@])", cambia, texto)
 
 
 _NUMERO_DE_PRUEBA = re.compile(r"\bnumero es de prueba\b")
