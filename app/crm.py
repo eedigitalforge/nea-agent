@@ -596,11 +596,12 @@ class CrmClient:
             raise CrmError(f"enlace devolvió {resp.status_code}")
         return str(resp.json().get("texto") or "")
 
-    async def mandar_tarjeta(self, conversation_id: str) -> str:
-        """Kora: la imagen con los datos de su cita. Devuelve el pie."""
-        resp = await self._request(
-            "POST", "/api/bot/tarjeta", json={"conversationId": conversation_id}, timeout=45.0
-        )
+    async def mandar_tarjeta(self, conversation_id: str, pie: str | None = None) -> str:
+        """Kora: la imagen con los datos de su cita, con `pie` debajo. Devuelve el pie."""
+        body: dict[str, Any] = {"conversationId": conversation_id}
+        if pie:
+            body["pie"] = pie
+        resp = await self._request("POST", "/api/bot/tarjeta", json=body, timeout=45.0)
         if resp.status_code in (404, 409):
             raise CrmConflict(_conflict_code(resp) or "sin_tarjeta", _payload(resp))
         if resp.status_code != 200:

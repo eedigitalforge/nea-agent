@@ -2483,6 +2483,10 @@ class ToolRuntime:
                 )
         return None
 
+    def pie_de_tarjeta(self) -> str:
+        """La confirmación sin «Listo, tu cita quedó…»: eso ya lo dice la imagen."""
+        return self.finalize_reply("").partition("\n\n")[2]
+
     def finalize_reply(self, text: str) -> str:
         """Booking confirmation is authoritative, not left to model wording.
 

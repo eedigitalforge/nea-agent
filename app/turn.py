@@ -844,15 +844,18 @@ async def run_turn(
         # Con cita hecha la confirmación es fija: sale aunque el modelo no escriba nada.
         final_text = a_whatsapp(runtime.finalize_reply((final_text or "").strip()))
     if final_text and final_text.strip():
-        sent = await _send(ctx, conv.id, str(crm_conv_id), final_text)
+        # Kora (31 dic, Eldin): la cita hecha o movida por el chat es UN solo
+        # mensaje: su imagen con las indicaciones debajo. Si la imagen no sale,
+        # va el texto de siempre. En el historial queda el texto completo: ahí
+        # se busca «quedó confirmada» para saber que el pedido terminó.
+        if runtime.booking_confirmation and cita_pagina.activa(context):
+            sent = await cita_pagina.solo_tarjeta(
+                ctx, str(crm_conv_id), a_whatsapp(runtime.pie_de_tarjeta())
+            )
+        if not sent:
+            sent = await _send(ctx, conv.id, str(crm_conv_id), final_text)
         if sent:
             await ctx.store.add_message(conv.id, "assistant", final_text)
-    # Kora (31 dic, Eldin): la cita hecha o movida por el chat también lleva su
-    # imagen, como la de la página. Ya dijo que sí: va de una vez.
-    if sent and runtime.booking_confirmation and cita_pagina.activa(context):
-        pie = await cita_pagina.solo_tarjeta(ctx, str(crm_conv_id))
-        if pie:
-            await ctx.store.add_message(conv.id, "assistant", pie)
     # Kora: si canceló y el modelo no dijo nada (en vivo, 1 dic), el cliente
     # se entera igual.
     if not sent and runtime.cancelacion:

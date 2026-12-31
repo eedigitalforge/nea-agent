@@ -67,7 +67,7 @@ class Caso:
         rutas["messages"].mock(side_effect=lambda q: (self.enviados.append(json.loads(q.content)["text"]), httpx.Response(200, json={"messageId": "m"}))[1])
         self.enlace = respx_mock.post(f"{CRM_URL}/api/bot/enlace").mock(return_value=httpx.Response(201, json={"texto": "Elige aquí."}))
         self.lista = respx_mock.post(f"{CRM_URL}/api/bot/servicios").mock(return_value=httpx.Response(200, json={"servicios": ["Corte"], "barbero": None}))
-        self.cita = respx_mock.post(f"{CRM_URL}/api/bot/bookings").mock(return_value=httpx.Response(201, json={"bookingId": "bk", "label": "hoy", "service": "Corte"}))
+        self.cita = respx_mock.post(f"{CRM_URL}/api/bot/bookings").mock(return_value=httpx.Response(201, json={"bookingId": "bk", "label": "hoy", "service": "Corte", "instructions": "Llega 5 minutos antes.", "location": {"ubicacion": "San Pedro Número 2", "mapsUrl": "https://maps.test/x"}}))
         self.tarjeta = respx_mock.post(f"{CRM_URL}/api/bot/tarjeta").mock(return_value=httpx.Response(200, json={"texto": "¡Te esperamos!"}))
         respx_mock.get(f"{CRM_URL}/api/bot/availability").mock(side_effect=self._agenda)
 
@@ -209,10 +209,13 @@ async def test_la_cita_por_el_chat_tambien_lleva_su_imagen(respx_mock, falla):
     inicio, hora = await _ofrecida(c, -4)
     await c.escribe("sí", _h("book_session", start_utc=inicio.strftime("%Y-%m-%dT%H:%M:%SZ"), dia_confirmado="sí", nombre="Eldin Arita"), _dice("Listo."))
     assert c.cita.called and c.tarjeta.call_count == 1
-    assert len(c.enviados) == 1 and "quedó confirmada" in c.enviados[0]
+    pie = json.loads(c.tarjeta.calls[0].request.content)["pie"]
+    assert "Llega 5 minutos antes" in pie and "📍 San Pedro Número 2\nhttps://maps.test/x" in pie
+    assert "Listo" not in pie and "quedó" not in pie
+    # Un solo mensaje: la imagen o, si no salió, el texto completo.
+    assert len(c.enviados) == (1 if falla else 0)
     conv = await c.ctx.store.get_or_create_conversation(IDENTITY)
-    ultimo = (await c.ctx.store.recent_messages(conv.id, 1))[-1].content
-    assert ("quedó confirmada" in ultimo) if falla else ultimo == "¡Te esperamos!"
+    assert "quedó confirmada" in (await c.ctx.store.recent_messages(conv.id, 1))[-1].content
 
 
 async def test_sin_cita_hecha_no_hay_imagen(respx_mock):
