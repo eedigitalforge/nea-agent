@@ -43,6 +43,7 @@ def _conv_from_row(row: asyncpg.Record) -> Conversation:
         stall_since_message_id=row["stall_since_message_id"],
         organization_id=row["organization_id"],
         organization_slug=row["organization_slug"],
+        created_at=row["created_at"],
     )
 
 

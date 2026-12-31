@@ -12,7 +12,7 @@ import logging
 import re
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any, AsyncIterator
 from zoneinfo import ZoneInfo
 
@@ -502,6 +502,12 @@ async def run_turn(
         await _run_reset(ctx, conv, identity)
         return
 
+    # --- Kora: que los chats viejos empiecen de cero, una vez cada uno ----
+    # Va antes de los gates, como /reset: también tiene que sacar la pausa.
+    if _le_toca_reinicio(settings.reinicio, conv):
+        await _reiniciar(ctx, conv, identity, suave=True)
+        conv = await ctx.store.get_or_create_conversation(identity, org_id, org_slug)
+
     # --- Gate 1.5: conversación ya cerrada por no ir a ningún lado --------
     # El agente ya se despidió amable; contestarle el relleno ("gracias",
     # "ok", un emoji) sería perseguir. Pero el cierre no es para siempre: un
@@ -762,7 +768,7 @@ async def run_turn(
     # primera vez sigue igual: su bienvenida la redacta el modelo.
     ya_salio = False
     if (
-        any(m.role == "assistant" for m in recientes)
+        (_nombre_de_ficha(context) or any(m.role == "assistant" for m in recientes))
         and not image_uris
         and streak < 3
         and not cerrar_sin_rumbo
@@ -970,9 +976,34 @@ async def _olvidar_si_es_otra(
     return await ctx.store.get_or_create_conversation(identity, org_id, org_slug)
 
 
+def _le_toca_reinicio(desde: datetime | None, conv: Any) -> bool:
+    """¿Es un chat de antes de `REINICIO_DESDE` que no ha tenido turno desde entonces?
+
+    El turno que sigue pone `last_inbound_at`, y eso lo saca de la lista: si el
+    dueño contesta después y el chat queda en pausa, la pausa se respeta. Un
+    chat que nació después (el dueño le escribió primero a alguien) tampoco entra.
+    """
+    if desde is None or utcnow() < desde or conv.created_at >= desde:
+        return False
+    return conv.last_inbound_at is None or conv.last_inbound_at < desde
+
+
 async def _run_reset(ctx: AppContext, conv: Any, identity: str) -> None:
     """Reinicio de pruebas: CRM primero (ficha limpia + IA reactivada, para que
     la confirmación no rebote con 409 ai_paused) y luego la memoria local."""
+    crm_conv_id = await _reiniciar(ctx, conv, identity)
+    if crm_conv_id:
+        await _send(
+            ctx,
+            conv.id,
+            str(crm_conv_id),
+            "🧹 Listo: memoria reiniciada. Te trato como lead nuevo desde tu "
+            "próximo mensaje. (Comando de pruebas, solo líneas autorizadas.)",
+        )
+
+
+async def _reiniciar(ctx: AppContext, conv: Any, identity: str, suave: bool = False) -> str | None:
+    """Saca la pausa en el CRM y borra la memoria local. Devuelve la conversación del CRM."""
     crm_conv_id = conv.crm_conversation_id
     if not crm_conv_id:
         try:
@@ -982,19 +1013,12 @@ async def _run_reset(ctx: AppContext, conv: Any, identity: str) -> None:
         crm_conv_id = ((context or {}).get("conversation") or {}).get("id")
     if crm_conv_id:
         try:
-            await ctx.crm.post_reset(str(crm_conv_id))
+            await ctx.crm.post_reset(str(crm_conv_id), suave=suave)
         except CrmError as exc:
             logger.warning("reset %s: el CRM no pudo reiniciar (%s) — sigo", identity, exc)
     await ctx.store.reset_conversation(conv.id)
-    logger.info("reset de pruebas ejecutado para %s", identity)
-    if crm_conv_id:
-        await _send(
-            ctx,
-            conv.id,
-            str(crm_conv_id),
-            "🧹 Listo: memoria reiniciada. Te trato como lead nuevo desde tu "
-            "próximo mensaje. (Comando de pruebas, solo líneas autorizadas.)",
-        )
+    logger.info("%s ejecutado para %s", "reinicio de una vez" if suave else "reset de pruebas", identity)
+    return str(crm_conv_id) if crm_conv_id else None
 
 
 async def _fetch_context(

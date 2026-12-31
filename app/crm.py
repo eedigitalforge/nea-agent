@@ -612,12 +612,16 @@ class CrmClient:
         if resp.status_code != 200:
             raise CrmError(f"typing devolvió {resp.status_code}")
 
-    async def post_reset(self, conversation_id: str) -> None:
+    async def post_reset(self, conversation_id: str, suave: bool = False) -> None:
         """Reinicio de pruebas (spec 002): ficha limpia + IA reactivada + etapa
-        al inicio en el CRM. Solo lo dispara el comando /reset de la allowlist."""
-        resp = await self._request(
-            "POST", "/api/bot/reset", json={"conversationId": conversation_id}
-        )
+        al inicio en el CRM. Solo lo dispara el comando /reset de la allowlist.
+
+        `suave` (Kora, REINICIO_DESDE): solo saca la pausa; el nombre y la ficha
+        del cliente se quedan."""
+        cuerpo: dict[str, Any] = {"conversationId": conversation_id}
+        if suave:
+            cuerpo["suave"] = True
+        resp = await self._request("POST", "/api/bot/reset", json=cuerpo)
         if resp.status_code != 200:
             raise CrmError(f"reset devolvió {resp.status_code}")
 

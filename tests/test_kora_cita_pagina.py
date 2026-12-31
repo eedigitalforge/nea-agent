@@ -39,6 +39,8 @@ class Caso:
         def contexto(_):
             c = crm_context()
             c["booking"] = {"next": self.cita, "lastClosed": None}
+            if getattr(self, "nombre", None):
+                c["contact"]["ficha"] = {"nombre": self.nombre}
             if activa:
                 c["paginaReservas"] = {"ultima": self.ultima}
             return httpx.Response(200, json=c)
@@ -212,6 +214,15 @@ async def test_el_que_vuelve_y_saluda_recibe_el_boton(respx_mock):
     assert json.loads(c.enlace.calls[0].request.content)["saludo"].startswith("¡Hola de nuevo")
     assert (await c.ctx.store.recent_messages(1, 1))[-1].content == f"{TEXTO}\n{cita_pagina.MARCA_ENLACE}"
     assert c.enviados == [] and c.ctx.llm.calls == []
+
+
+async def test_conocido_sin_platica_guardada_tambien(respx_mock):
+    """Tras empezar de cero no queda historial, pero su nombre sí."""
+    c = Caso(respx_mock)
+    c.nombre = "Marta Paz"
+    await c.escribe("Buenas tardes")
+    assert json.loads(c.enlace.calls[0].request.content)["saludo"] == "¡Hola de nuevo, Marta! 👋"
+    assert c.ctx.llm.calls == []
 
 
 async def test_saluda_dos_veces_y_no_se_repite_el_boton(respx_mock):

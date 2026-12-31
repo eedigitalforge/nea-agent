@@ -419,7 +419,7 @@ class BrainsCrmClient(CrmClient):
             raise CrmError(f"{que} devolvió {resp.status_code}")
         return _aplanar_reserva(resp.json())
 
-    async def post_reset(self, conversation_id: str) -> None:
+    async def post_reset(self, conversation_id: str, suave: bool = False) -> None:
         """El reinicio de pruebas no existe en esta superficie.
 
         No es un fallo: es una herramienta del entorno de un solo negocio. Se

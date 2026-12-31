@@ -7,6 +7,7 @@ la validación de lo obligatorio ocurre al arranque real.
 from __future__ import annotations
 
 import re
+from datetime import datetime
 
 from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -185,6 +186,11 @@ class Settings(BaseSettings):
     # comando quedaba muerto justo donde hace falta — para correr una ronda
     # de pruebas en vivo había que cerrarle la puerta a los leads reales.
     tester_wa_ids: str = ""  # CSV; vacía = responde a todos (Constitución V)
+    # Kora — «que todos empiecen de cero» (Eldin, 31 dic): fecha y hora ISO con
+    # zona. La primera vez que un chat de ANTES de esa hora vuelve a escribir,
+    # sale de la pausa y se olvida la plática vieja (no su nombre ni su cita).
+    # Una sola vez por chat; si después una persona contesta, vuelve la pausa.
+    reinicio_desde: str = ""
     # Kora — modo dueño: estos números (CSV) no son clientes. Consultan la
     # agenda, bloquean horarios y reciben los avisos de citas. Vacía = apagado.
     owner_wa_ids: str = ""
@@ -320,6 +326,15 @@ class Settings(BaseSettings):
     def owner_identities(self) -> frozenset[str]:
         """Kora: los números del dueño (modo dueño). Vacía = apagado."""
         return self._identities(self.owner_wa_ids)
+
+    @property
+    def reinicio(self) -> datetime | None:
+        """`REINICIO_DESDE` como fecha; None = apagado, o mal escrita."""
+        try:
+            cuando = datetime.fromisoformat(self.reinicio_desde.strip().replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        return cuando if cuando.tzinfo else None
 
     @property
     def tester_identities(self) -> frozenset[str]:

@@ -70,6 +70,7 @@ class Conversation:
     # El candado cuenta solo los mensajes con id mayor a este: se mueve al
     # reabrir, para que el hilo viejo no vuelva a disparar el cierre.
     stall_since_message_id: int = 0
+    created_at: datetime = field(default_factory=utcnow, compare=False)
 
 
 @dataclass
