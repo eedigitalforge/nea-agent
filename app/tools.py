@@ -1006,6 +1006,8 @@ _DICE_QUE_YA_QUEDO = re.compile(
     r"|\b(?:hora|cita|lugar|espacio|corte|cejas) (?:ya )?(?:te )?quedo\b"
     r"|\b(?:fue|ha sido) (?:movid|cambiad|reagendad|reprogramad)|\bla movi\b|\bya (?:te )?la (?:cambie|pase|reagende)\b"
 )
+# Sin cita en la agenda, decir esto siempre es mentira (sobre texto sin acentos).
+_DICE_APARTADA = re.compile(r"\b(?:qued[ao]|esta|tienes) (?:ya )?(?:apartad|reservad|agendad|confirmad)[oa]\b|\b(?:te )?(?:la|lo) (?:aparte|reserve|agende)\b(?! (?:para|a|el|hoy|manana)[^.!]*\?)")
 _BOTON_ESCRITO = re.compile(r"\[(?:Agendar cita|Ver servicios|Ver horas|Elegir[^\]\n]*|S[ií], as[ií] est[aá] bien|Confirmado)\]", re.IGNORECASE)
 _DICE_CANCELADA = re.compile(
     r"\b(quedo|fue|ya esta|esta|ya quedo)\s+(cancelad|anulad)|\b(la|lo|ya la) cancele\b|\bcancele tu cita"
@@ -1063,6 +1065,8 @@ def _dia_dicho(textos: list[str], tz: ZoneInfo, ahora: datetime | None = None) -
     return None
 
 
+# Kora: una hora ofrecida sigue valiendo hasta 5 minutos después de que empezó; luego ya pasó.
+YA_PASO_S = 5 * 60
 _AHORITA = re.compile(
     r"\bahorita\b|\bahora mismo\b|\bahora\b|\bya mismo\b|\ben este (?:momento|rato|instante)\b"
     r"|\b(?:estas?|esta|estan) (?:libre|desocupad[oa])s?\b(?! (?:el|la|los|manana|a las?))"
@@ -1863,7 +1867,12 @@ class ToolRuntime:
             return None
         ofrecidos = await self._ctx.store.get_offered_slots(self._conv.id)
         ahora = datetime.now(timezone.utc)
-        cerca = [s for s in _lo_prometido(ofrecidos, bot.content) if -12 * 60 <= (s.start_utc - ahora).total_seconds() <= 12 * 60]
+        if _CITA_CERRADA.search(bot.content or ""):
+            return None
+        tz = _zona_del_negocio(self._ctx)
+        # Por la hora y no por la fecha: al ofrecerle mover la cita, el mensaje nombra
+        # también el día de la que ya tiene. Lo de ahorita siempre es hoy.
+        cerca = [s for s in ofrecidos if _dijo_esa_hora(s, bot.content or "", tz) and -YA_PASO_S <= (s.start_utc - ahora).total_seconds() <= 12 * 60]
         if len(cerca) != 1:
             return None
         hora = _hora12(cerca[0].start_utc.astimezone(_zona_del_negocio(self._ctx)))
@@ -2379,6 +2388,32 @@ class ToolRuntime:
             )
         ultimo = _sin_acentos((self._textos_cliente or [""])[-1] or "")
         if (
+            not self._cita_activa
+            and not self.booked
+            and "?" not in texto
+            and _horas_en_texto(texto)
+            and _DICE_APARTADA.search(_sin_acentos(texto))
+        ):
+            # Kora (31 dic, ensayo): dio su nombre y le dijo «Queda apartado: Corte hoy a las
+            # 2:45», sin guardar nada ni preguntarle.
+            return (
+                "dice que la cita ya quedó apartada y NO hay ninguna guardada. Si ya dijo que sí, llama "
+                "book_session ahora; si solo dio su nombre, pregúntale «¿Te aparto <servicio> el <día> a "
+                "las <hora>? Son <precio>.»"
+            )
+        if not self.proposed and not self.booked and "?" in texto and _horas_en_texto(texto):
+            # Kora (31 dic, en vivo): a las 2:36 volvió a pedir «ahorita» y, sin consultar, le
+            # repitió las 2:25 que le había ofrecido a las 2:17.
+            pide_ya = self._ahorita and _AHORITA.search(ultimo) and not _NO_ES_AHORITA.search(ultimo)
+            nombradas = _lo_prometido(await self._ctx.store.get_offered_slots(self._conv.id), texto)
+            limite = datetime.now(timezone.utc) - timedelta(seconds=YA_PASO_S)
+            if pide_ya or (nombradas and all(s.start_utc < limite for s in nombradas)):
+                return (
+                    "le ofreces una hora sin haber consultado la agenda ahora, y la de antes ya pasó o ya "
+                    "no vale. Llama propose_slots con la fecha de hoy y el servicio, y dile solo la hora "
+                    "que te devuelva"
+                )
+        if (
             _DICE_QUE_YA_QUEDO.search(_sin_acentos(texto))
             and (_DICE_QUE_SI.search(ultimo) or _QUIERE_MOVER.search(ultimo))
             and not self._es_la_cita_que_tiene(texto)
@@ -2430,6 +2465,9 @@ class ToolRuntime:
                 (s.start_utc.astimezone(tz).hour, s.start_utc.astimezone(tz).minute)
                 for s in await self._ctx.store.get_offered_slots(self._conv.id)
             }
+            # La hora de la cita que ya tiene no es una oferta: se la está recordando.
+            for opciones in _horas_en_texto(_HORA_24.sub(_a_12, _texto((self._cita_activa or {}).get("label")) or "")):
+                ofrecidas |= set(opciones)
             if self._horario_en_conocimiento():
                 ofrecidas |= self._horas_del_conocimiento()
             if any(not (opciones & ofrecidas) for opciones in horas):
@@ -2934,7 +2972,7 @@ class ToolRuntime:
         catalogo: dict[str, Any] = {"service": servicio}
         if recurso:
             catalogo["resource"] = recurso
-        if self._ahorita and abs((inicio - datetime.now(timezone.utc)).total_seconds()) < 20 * 60:
+        if self._ahorita and -YA_PASO_S <= (inicio - datetime.now(timezone.utc)).total_seconds() < 20 * 60:
             # Le ofrecí las 2:15 y dijo «sí» a las 2:18: que no se le pierda.
             catalogo["conservar"] = _iso_z(inicio)
         try:
@@ -2962,6 +3000,8 @@ class ToolRuntime:
             "detalle": (
                 f"NO reservé: para {servicio}{con} esa hora ya no está libre ese "
                 "día. Díselo en una frase y pregúntale otra de estas horas."
+                if inicio > datetime.now(timezone.utc)
+                else "NO hice nada: esa hora YA PASÓ. Díselo en una frase y ofrécele la primera de estas horas."
             ),
             "horas_libres": [x.label.rsplit(",", 1)[-1].strip() for x in slots],
             "slots": _slots_for_llm(slots),

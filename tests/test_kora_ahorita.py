@@ -9,7 +9,7 @@ import pytest
 
 from app import dueno
 from app.llm import LlmReply, ToolCall
-from app.state import InboundMessage
+from app.state import InboundMessage, OfferedSlot
 from app.tools import prefiere_mas_tarde, quiere_ahorita
 from app.turn import run_turn
 from tests.conftest import CRM_CONV_ID, CRM_URL, IDENTITY, crm_context, make_ctx, make_settings, mock_crm_basics
@@ -147,6 +147,57 @@ async def test_no_dice_que_quedo_ni_escribe_botones_sin_mover_nada(respx_mock):
     c.enviados.clear()
     await c.escribe("dale", _dice("Solo elige aquí.\n[Agendar cita]"), _dice("¿A qué hora la quieres?"))
     assert c.enviados == ["¿A qué hora la quieres?"]
+
+
+async def _ofrecida(c, hace):
+    """Le había ofrecido una hora que empezó hace `hace` minutos."""
+    tz = timezone(timedelta(hours=-6))
+    t = (datetime.now(tz) - timedelta(minutes=hace)).replace(second=0, microsecond=0)
+    hora = f"{t.hour % 12 or 12}:{t:%M} {'a. m.' if t.hour < 12 else 'p. m.'}"
+    conv = await c.ctx.store.get_or_create_conversation(IDENTITY)
+    await c.ctx.store.replace_offered_slots(conv.id, [OfferedSlot(conversation_id=conv.id, start_utc=t.astimezone(timezone.utc), end_utc=None, label=f"hoy, {hora}")])
+    await c.ctx.store.add_message(conv.id, "user", "¿Tienes espacio ahorita para un corte?")
+    await c.ctx.store.add_message(conv.id, "assistant", f"Sí hay a las {hora}. ¿Te lo aparto?")
+    return t.astimezone(timezone.utc), hora
+
+
+@pytest.mark.parametrize("texto", ["¿Tienes espacio ahorita para un corte?", "¿entonces qué hora era?"])
+async def test_no_repite_una_hora_que_ya_paso(respx_mock, texto):
+    """En vivo (31 dic): a las 2:36 le volvió a ofrecer las 2:25 sin consultar."""
+    c = Caso(respx_mock)
+    _, vieja = await _ofrecida(c, 11)
+    await c.escribe(texto, _dice(f"Sí hay, a las {vieja} ¿Te lo aparto?"), _h("propose_slots", servicio="Corte"), _dice("¿Te aparto la nueva?"))
+    assert c.enviados == ["¿Te aparto la nueva?"] and len(c.consultas) == 1
+
+
+async def test_si_acepta_tarde_no_aparta_en_el_pasado(respx_mock):
+    c = Caso(respx_mock)
+    inicio, _ = await _ofrecida(c, 11)
+    await c.escribe("sí", _h("book_session", start_utc=inicio.strftime("%Y-%m-%dT%H:%M:%SZ"), dia_confirmado="sí", nombre="Eldin Arita"), _dice("Esa ya pasó, ¿te sirve la siguiente?"))
+    assert not c.cita.called and "YA PASÓ" in c.resultado()["detalle"]
+
+
+async def test_no_dice_apartado_si_no_guardo_nada(respx_mock):
+    """Ensayo (31 dic): dio su nombre y le dijo «Queda apartado», sin cita guardada."""
+    c = Caso(respx_mock)
+    _, hora = await _ofrecida(c, -5)
+    await c.escribe("Eldin Arita", _dice(f"¡Listo, Eldin! Queda apartado: Corte hoy a las {hora}, son Q35."), _dice(f"¿Te aparto el Corte hoy a las {hora}?"))
+    assert c.enviados == [f"¿Te aparto el Corte hoy a las {hora}?"]
+
+
+async def test_al_mover_no_le_cambia_la_hora_que_acepto(respx_mock):
+    """Ensayo (31 dic): «ya tienes la del 4 de enero, ¿te la paso para hoy a las 2:45?» → «Si» → le ofreció las 2:50."""
+    c = Caso(respx_mock)
+    ctx = crm_context()
+    ctx["agendaAhorita"], ctx["paginaReservas"] = True, {"ultima": None}
+    ctx["booking"] = {"next": {"id": "bk", "label": "lunes, 4 de enero, 14:00", "service": "Corte"}, "lastClosed": None}
+    respx_mock.get(f"{CRM_URL}/api/bot/context").mock(return_value=httpx.Response(200, json=ctx))
+    inicio, hora = await _ofrecida(c, -4)
+    conv = await c.ctx.store.get_or_create_conversation(IDENTITY)
+    await c.ctx.store.add_message(conv.id, "assistant", f"Ya tienes tu cita del lunes 4 de enero a las 2:00 p. m. ¿Te la paso para hoy a las {hora}?")
+    await c.escribe("Si", _h("propose_slots", servicio="Corte"), _dice(f"¿Paso tu cita del lunes 4 de enero a las 2:00 p. m. para hoy a las {hora}?"))
+    assert c.resultado()["slots"][0]["start_utc"][:16] == inicio.strftime("%Y-%m-%dT%H:%M") and c.consultas == []
+    assert len(c.enviados) == 1
 
 
 async def test_apagado_no_cambia_nada(respx_mock):
