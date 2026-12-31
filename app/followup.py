@@ -13,6 +13,7 @@ from dataclasses import replace
 from datetime import datetime
 from typing import Any
 
+from app import cita_pagina
 from app.crm import CrmConflict, CrmError
 from app.formato import a_whatsapp
 from app.llm import LlmExhausted
@@ -121,6 +122,11 @@ class FollowupWorker:
                 "followup %s: ventana de 24 h cerrada — omitido con registro",
                 conv.wa_identity,
             )
+            return
+
+        # Kora: apartó su cita desde la página; no hay nada que empujar.
+        if cita_pagina.activa(context) and cita_pagina.cita_vigente(context):
+            logger.info("followup %s: ya tiene cita — omitido", conv.wa_identity)
             return
 
         # El empujón se piensa a cuenta de SU miembro, igual que el turno: por

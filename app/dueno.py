@@ -226,6 +226,9 @@ AYUDA = (
 )
 
 
+AYUDA_LLEGADAS = " Y si entra alguien sin cita, decime «entró uno, corte»."
+
+
 # --- Herramientas del modo dueño --------------------------------------------
 
 TOOLS: list[dict[str, Any]] = [
@@ -284,12 +287,49 @@ TOOLS: list[dict[str, Any]] = [
     },
 ]
 
+TOOLS_LLEGADAS: list[dict[str, Any]] = [
+    {
+        "type": "function",
+        "function": {
+            "name": "apuntar_llegada",
+            "description": (
+                "Entró un cliente SIN cita y lo está atendiendo (o lo atendió hace un rato): lo apunta en "
+                "la agenda y ese rato queda ocupado. Solo para HOY."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "servicio": {"type": "string", "description": "qué se va a hacer, como lo dijo: «corte más barba», «cejas»; si es un niño, «corte de niño». Omitir si no lo dijo"},
+                    "hora": {"type": "string", "description": "HH:MM en 24 h, SOLO si dijo a qué hora entró («entró a la 1 y cuarto» = 13:15). Omitir = ahorita"},
+                    "nombre": {"type": "string", "description": "solo si dijo cómo se llama"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "quitar_llegada",
+            "description": "Se equivocó o la persona se fue: quita a quien apuntó hoy sin cita. Sin hora = el último.",
+            "parameters": {
+                "type": "object",
+                "properties": {"hora": {"type": "string", "description": "HH:MM en 24 h"}},
+            },
+        },
+    },
+]
+
+PROMPT_LLEGADAS = """
+- Apuntar a quien entra SIN cita («entró alguien a cortarse el pelo», «ingresó uno, corte más barba», «estoy atendiendo a uno de cejas»): apuntar_llegada, de una, sin pedirle confirmación. Si no dijo el servicio, llamala igual sin servicio y preguntale con las opciones que te devuelva. No le pidás el nombre.
+- «Me equivoqué, no entró nadie» o «se fue»: quitar_llegada. Si cambió el servicio («al final fue solo corte»): quitar_llegada y luego apuntar_llegada con la misma hora.
+- «Estoy ocupado hasta las 3» (sin decir servicio): bloquear_horario de hoy, desde la hora de ahora hasta las 15:00."""
+
 PROMPT = """Sos Kora, la asistente del negocio, hablando con el DUEÑO (no con un cliente). Hablás de vos, corto y claro, como por WhatsApp.
 
 Lo que podés hacer por él:
 - Ver la agenda de un día o de varios: ver_agenda.
 - Bloquear horas o días en que él (o un barbero) no va a estar: bloquear_horario. «No voy a estar el martes de 2 a 3» = fecha del martes, desde 14:00, hasta 15:00. «No vengo el sábado» = el día entero (sin desde/hasta). Si nombra a un barbero («José no viene el sábado»), mandá barbero; si no, se bloquea a todos.
-- Quitar un bloqueo («ya voy a estar el martes», «sí voy a estar el martes», «al final sí vengo el martes»): desbloquear_horario.
+- Quitar un bloqueo («ya voy a estar el martes», «sí voy a estar el martes», «al final sí vengo el martes»): desbloquear_horario.{llegadas}
 
 Reglas:
 - Las horas que dice son de la tarde si es lógico para una barbería («de 2 a 3» = 14:00 a 15:00).
@@ -329,8 +369,38 @@ async def _ejecutar(ctx: AppContext, nombre: str, args: dict[str, Any]) -> dict[
                 else f"No encontré ningún bloqueo para {dia}{tramo}"
             )
             return {"ok": True, "mensaje": msg}
+        if nombre == "apuntar_llegada":
+            cuerpo = {k: args.get(k) or None for k in ("servicio", "hora", "nombre")}
+            if not _es_nombre(cuerpo["nombre"], cuerpo["servicio"]):
+                cuerpo["nombre"] = None
+            r = await ctx.crm.dueno_llegada("POST", cuerpo)
+            return {"ok": True, "mensaje": _texto_llegada(r), "hora": (r.get("llegada") or {}).get("hora")}
+        if nombre == "quitar_llegada":
+            q = (await ctx.crm.dueno_llegada("DELETE", {"hora": args.get("hora") or None})).get("quitada")
+            if not q:
+                return {"ok": True, "mensaje": "No encontré a nadie apuntado sin cita hoy."}
+            return {
+                "ok": True,
+                "hora": q.get("hora"),
+                "mensaje": f"Listo, quité a quien entró a las {_hora12(str(q.get('hora')))} "
+                f"({_quien({'cliente': q.get('nombre') or 'sin cita', 'servicio': q.get('servicio')})}) ✅\nEse rato ya quedó libre.",
+            }
     except CrmError as exc:
         payload = getattr(exc, "payload", {}) or {}
+        if payload.get("servicios"):
+            return {
+                "ok": False,
+                "error": getattr(exc, "code", str(exc)),
+                "servicios_validos": payload["servicios"],
+                "instrucciones": "No quedó apuntado. Si lo que dijo es claramente uno de esos, llamala otra vez con ese nombre exacto; si no, preguntale cuál fue.",
+            }
+        if isinstance(payload.get("cita"), dict):
+            c = payload["cita"]
+            return {
+                "ok": True,
+                "mensaje": f"A las {_hora12(str(c.get('hora')))} ya tenés apuntado a {c.get('cliente') or 'alguien'}, así que no lo repetí. "
+                "Si es otra persona, decime a qué hora entró.",
+            }
         detalle = (payload.get("error") or {}).get("message") if isinstance(payload.get("error"), dict) else None
         out: dict[str, Any] = {"ok": False, "error": getattr(exc, "code", str(exc)), "detalle": detalle}
         if payload.get("recursos_validos"):
@@ -348,6 +418,54 @@ def _tramo_texto(cuerpo: dict[str, Any]) -> str:
     if not desde and not hasta:
         return " (todo el día)"
     return f" de {_hora12(desde or '00:00')} a {_hora12(hasta or '24:00')}"
+
+
+def _es_nombre(nombre: Any, servicio: Any) -> bool:
+    """El modelo a veces manda de nombre el servicio o «alguien»."""
+    n = str(nombre or "").strip().lower()
+    return bool(n) and n != str(servicio or "").strip().lower() and n not in {
+        "alguien", "uno", "una", "un cliente", "una persona", "cliente", "un niño", "niño",
+    }
+
+
+def _sumar_aviso(avisos: list[dict[str, Any]], herramienta: str, result: dict[str, Any]) -> None:
+    """Un solo aviso por persona: quitar y volver a apuntar en el mismo turno es «lo cambié».
+
+    Kora (31 dic, ensayo): «me equivoqué, fue solo corte» le mandó cuatro avisos seguidos.
+    """
+    hora = result.get("hora")
+    aviso = {"tipo": herramienta, "hora": hora, "texto": str(result["mensaje"])}
+    if herramienta == "quitar_llegada" and hora:
+        avisos[:] = [a for a in avisos if not (a["tipo"] == "apuntar_llegada" and a["hora"] == hora)]
+    elif herramienta == "apuntar_llegada" and hora:
+        quitada = next((a for a in reversed(avisos) if a["tipo"] == "quitar_llegada" and a["hora"]), None)
+        if quitada:
+            avisos.remove(quitada)
+            aviso["texto"] = aviso["texto"].replace("Listo, lo apunté ✅", "Listo, lo cambié ✅", 1)
+    avisos.append(aviso)
+
+
+def _texto_llegada(r: dict[str, Any]) -> str:
+    v = r.get("llegada") or {}
+    que = " · ".join(str(x) for x in (v.get("nombre"), v.get("servicio"), v.get("precio")) if x)
+    termina = _hora12(str(v.get("termina")))
+    lineas = [
+        "Listo, lo apunté ✅",
+        f"💈 {que}",
+        f"De {_hora12(str(v.get('hora')))} a {termina} En ese rato no le doy cita a nadie más.",
+    ]
+    for c in r.get("choca") or []:
+        quien = _quien({"cliente": c.get("cliente"), "servicio": c.get("servicio")})
+        lineas.append(f"\n⚠️ Ojo: a las {_hora12(str(c.get('hora')))} tenés cita con {quien}. No la moví.")
+    return "\n".join(lineas)
+
+
+def en_su_trato(ctx: AppContext, texto: str) -> str:
+    """El dueño que pidió «tú» lo recibe también en su modo (los textos de aquí van de vos)."""
+    from app.tools import hablar_de_tu
+
+    trato = str(getattr(ctx.settings, "agent_trato", "") or "tu").strip().lower()
+    return hablar_de_tu(texto) if trato == "tu" else texto
 
 
 def _texto_bloqueo(r: dict[str, Any], hoy: str) -> str:
@@ -374,14 +492,14 @@ def _texto_bloqueo(r: dict[str, Any], hoy: str) -> str:
 
 _DICE_HECHO = re.compile(
     r"\b(bloque[eé]|desbloque[eé]|quit[eé]|liber[eé]|qued[oó] (bloquead|libre|disponible|desbloquead)|"
-    r"ya (est[aá]|qued[oó]) (bloquead|libre|disponible))",
+    r"ya (est[aá]|qued[oó]) (bloquead|libre|disponible|apuntad|anotad)|(lo|la) (apunt[eé]|anot[eé])\b|qued[oó] (apuntad|anotad))",
     re.IGNORECASE,
 )
 
 CORRIGE = (
     "Eso NO se le envió: dijiste que lo hiciste, pero no llamaste ninguna "
     "herramienta, así que no pasó nada. Llama ahora la herramienta que "
-    "corresponde (bloquear_horario o desbloquear_horario) o, si no está claro, "
+    "corresponde (bloquear_horario, desbloquear_horario, apuntar_llegada o quitar_llegada) o, si no está claro, "
     "pregúntale."
 )
 
@@ -397,7 +515,7 @@ def dice_que_lo_hizo(texto: str | None) -> bool:
     return bool(texto) and "?" not in texto and bool(_DICE_HECHO.search(texto))
 
 
-async def _con_modelo(ctx: AppContext, conv: Conversation) -> str | None:
+async def _con_modelo(ctx: AppContext, conv: Conversation, llegadas: bool = False) -> str | None:
     tz = _zona(ctx)
     ahora = datetime.now(tz)
     recientes = await ctx.store.recent_messages(conv.id, 8)
@@ -405,20 +523,21 @@ async def _con_modelo(ctx: AppContext, conv: Conversation) -> str | None:
         {
             "role": "system",
             "content": PROMPT.format(
+                llegadas=PROMPT_LLEGADAS if llegadas else "",
                 calendario=calendario(ahora, tz),
                 ahora=f"{_DIAS[ahora.weekday()]} {ahora.day} de {_MESES[ahora.month - 1]}, {ahora:%H:%M}",
             ),
         }
     ] + [{"role": m.role, "content": m.content} for m in recientes]
-    mensajes: list[str] = []
+    avisos: list[dict[str, Any]] = []
     corregido = False
     for _ in range(5):
-        reply = await ctx.llm.complete(messages, tools=TOOLS)
+        reply = await ctx.llm.complete(messages, tools=TOOLS + (TOOLS_LLEGADAS if llegadas else []))
         if not reply.tool_calls:
             # Lo que dicen las herramientas es fijo; el modelo solo pregunta
             # o explica cuando no hubo nada que hacer.
-            if mensajes:
-                return "\n\n".join(mensajes)
+            if avisos:
+                return "\n\n".join(a["texto"] for a in avisos)
             if dice_que_lo_hizo(reply.content):
                 # En vivo (1 dic): «quité el bloqueo» sin llamar la
                 # herramienta; el bloqueo seguía. Se le pide UNA vez más.
@@ -447,30 +566,30 @@ async def _con_modelo(ctx: AppContext, conv: Conversation) -> str | None:
         for tc in reply.tool_calls:
             result = await _ejecutar(ctx, tc.name, tc.arguments)
             if result.get("ok") and result.get("mensaje"):
-                mensajes.append(str(result["mensaje"]))
+                _sumar_aviso(avisos, tc.name, result)
             messages.append(
                 {"role": "tool", "tool_call_id": tc.id, "content": json.dumps(result, ensure_ascii=False)}
             )
-    return "\n\n".join(mensajes) if mensajes else None
+    return "\n\n".join(a["texto"] for a in avisos) if avisos else None
 
 
 async def turno_dueno(
-    ctx: AppContext, conv: Conversation, crm_conv_id: str, texto: str, enviar: Enviar
+    ctx: AppContext, conv: Conversation, crm_conv_id: str, texto: str, enviar: Enviar, llegadas: bool = False
 ) -> None:
     """Un turno del dueño: saludo → resumen de hoy; lo demás, con herramientas."""
     try:
         if es_saludo(texto):
             ahora = datetime.now(_zona(ctx))
             data = await ctx.crm.dueno_agenda(ahora.date().isoformat())
-            respuesta = f"{saludo_por_hora(ahora)} Esta es tu agenda:\n\n{resumen(data)}\n\n{AYUDA}"
+            respuesta = f"{saludo_por_hora(ahora)} Esta es tu agenda:\n\n{resumen(data)}\n\n{AYUDA}{AYUDA_LLEGADAS if llegadas else ''}"
         else:
-            respuesta = await _con_modelo(ctx, conv)
+            respuesta = await _con_modelo(ctx, conv, llegadas)
     except (CrmError, LlmExhausted) as exc:
         logger.warning("modo dueño: no pude responder (%s)", exc)
         respuesta = "No pude revisar la agenda en este momento. Probá de nuevo en un ratito."
     if not respuesta or not respuesta.strip():
         return
-    respuesta = a_whatsapp(respuesta.strip())
+    respuesta = en_su_trato(ctx, a_whatsapp(respuesta.strip()))
     if await enviar(ctx, conv.id, crm_conv_id, respuesta):
         await ctx.store.add_message(conv.id, "assistant", respuesta)
 

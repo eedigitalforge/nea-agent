@@ -16,7 +16,7 @@ from datetime import timedelta
 from typing import Any, AsyncIterator
 from zoneinfo import ZoneInfo
 
-from app import cita_vieja, dueno, media
+from app import cita_pagina, cita_vieja, dueno, media
 from app.agenda import agenda_vigente
 from app.config import canonical_identity
 from app.crm import CrmConflict, CrmError, CrmUnreachable
@@ -33,7 +33,14 @@ from app.stall import (
 from app.profile import resolve_profile
 from app.prompt import build_system_prompt
 from app.state import AppContext, InboundMessage, utcnow
-from app.tools import ToolRuntime, tool_schemas
+from app.tools import (
+    NOTA_AHORITA,
+    NOTA_MAS_TARDE,
+    ToolRuntime,
+    prefiere_mas_tarde,
+    quiere_ahorita,
+    tool_schemas,
+)
 
 logger = logging.getLogger("nea.turn")
 
@@ -555,6 +562,10 @@ async def run_turn(
         followup_due_at=None,  # el lead habló: se re-agenda al final del turno
     )
 
+    # Kora: si apartó su cita desde la página, el agente se entera ANTES de
+    # leer lo que escribe ahora (en el orden en que pasó).
+    await cita_pagina.recordar(ctx, conv, context)
+
     # Señal de vida: leído + "escribiendo…" mientras Nea piensa (007).
     # Best-effort absoluto: un fallo aquí jamás afecta el turno.
     try:
@@ -581,6 +592,11 @@ async def run_turn(
         return
 
     user_text = "\n".join(parts)
+    # Kora: ¿contesta a «¿Nos confirmas que vienes?» de la cita de la página?
+    cita_en_pie = cita_pagina.cita_vigente(context) if cita_pagina.activa(context) else None
+    confirma_cita = cita_en_pie is not None and cita_pagina.confirma(
+        inbound, await ctx.store.recent_messages(conv.id, 10)
+    )
     await ctx.store.add_message(
         conv.id, "user", user_text, wa_message_id=inbound[0].wa_message_id
     )
@@ -592,14 +608,28 @@ async def run_turn(
         # mismo número (y recibe el aviso de lo que agende).
         cambio = dueno.cambiar_modo(ctx, identity, user_text)
         if cambio:
+            cambio = dueno.en_su_trato(ctx, cambio)
             if await _send(ctx, conv.id, str(crm_conv_id), cambio):
                 await ctx.store.add_message(conv.id, "assistant", cambio)
             await ctx.store.update_conversation(conv.id, followup_due_at=None)
             return
         if not await dueno.modo_cliente_vigente(ctx, identity, conv.id):
-            await dueno.turno_dueno(ctx, conv, str(crm_conv_id), user_text, _send)
+            await dueno.turno_dueno(
+                ctx, conv, str(crm_conv_id), user_text, _send,
+                llegadas=(context or {}).get("agendaAhorita") is True,
+            )
             await ctx.store.update_conversation(conv.id, followup_due_at=None)
             return
+
+    # --- Kora: «Confirmado» → su tarjeta, sin pasar por el modelo ----------
+    if confirma_cita and cita_en_pie is not None:
+        recibido = await cita_pagina.mandar_tarjeta(ctx, str(crm_conv_id), cita_en_pie)
+        if recibido:
+            await ctx.store.add_message(conv.id, "assistant", recibido)
+        await ctx.store.update_conversation(
+            conv.id, phase="cerrada", followup_due_at=None, greeted=True
+        )
+        return
 
     # --- Armar mensajes para el LLM ---------------------------------------
     # ¿El CRM agenda HOY? La respuesta caduca (app/agenda.py): si venció, este
@@ -688,6 +718,16 @@ async def run_turn(
         )
         cita_vieja.anotar_historial(messages, desfase_cita)
         messages.append({"role": "system", "content": desfase_cita.nota})
+    pagina = cita_pagina.activa(context) and cita_en_pie is None
+    enlace_enviado = pagina and cita_pagina.enlace_en_flujo(recientes, _FIN_DE_FLUJO)
+    if enlace_enviado:
+        messages.append({"role": "system", "content": cita_pagina.NOTA_ENLACE})
+    # Kora: «¿tienes espacio ahorita?» se contesta de una, sin mandarlo a la página.
+    ahorita = (context or {}).get("agendaAhorita") is True
+    if ahorita and quiere_ahorita(_textos_del_flujo(recientes)):
+        messages.append({"role": "system", "content": NOTA_AHORITA})
+    elif ahorita and prefiere_mas_tarde(_textos_del_flujo(recientes)):
+        messages.append({"role": "system", "content": NOTA_MAS_TARDE})
     if image_uris:
         # El último user message de este turno se vuelve multimodal: el
         # historial persiste solo el texto; las imágenes viven en ESTE turno.
@@ -710,6 +750,9 @@ async def run_turn(
         cita_activa=((context or {}).get("booking") or {}).get("next")
         if isinstance((context or {}).get("booking"), dict)
         else None,
+        pagina=pagina,
+        enlace_enviado=enlace_enviado,
+        ahorita=ahorita,
     )
     try:
         final_text = await _tool_loop(ctx, messages, runtime)
@@ -1073,7 +1116,7 @@ def _respuesta_invalida(texto: str | None, previos: list[str]) -> str | None:
     return None
 
 
-_FIN_DE_FLUJO = ("quedó confirmada", "quedó movida", "quedó cancelada")
+_FIN_DE_FLUJO = ("quedó confirmada", "quedó movida", "quedó cancelada", cita_pagina.MARCA_RESERVADA)
 
 
 def _textos_del_flujo(mensajes: list[Any]) -> list[str]:
@@ -1183,6 +1226,10 @@ async def _tool_loop(
                     "content": json.dumps(result, ensure_ascii=False, default=str),
                 }
             )
+            if result.get("enlace_enviado"):
+                # Kora: el botón de la página ES la respuesta. Otra ronda solo
+                # gastaba tiempo (el modelo no tiene nada que agregar).
+                return ""
     logger.warning("turno: demasiadas rondas de herramientas — corto sin texto")
     return None
 

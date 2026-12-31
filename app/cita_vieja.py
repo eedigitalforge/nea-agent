@@ -34,7 +34,7 @@ _DIAS = ("lunes", "martes", "miercoles", "jueves", "viernes", "sabado", "domingo
 _FECHA = re.compile(r"(\d{1,2}) de (" + "|".join(_MESES) + r")")
 _HORA = re.compile(r"(?<![\d:])(\d{1,2}):(\d{2})(?:\s*([ap])\.?\s*m\b\.?)?")
 _DIA_SEMANA = re.compile(r"\b(" + "|".join(_DIAS) + r")\b")
-_CONFIRMA = re.compile(r"quedo (confirmada|movida)")
+_CONFIRMA = re.compile(r"quedo (confirmada|movida|agendada)")
 _CANCELADA_EN_CHAT = "quedo cancelada"
 # Una respuesta que habla de la cita vieja PARA decir que ya no está, vale.
 _ACLARA = re.compile(r"cancel|ya no|movi|cambi|reprogram|no (la )?veo|no aparece|no tenes|no tienes")

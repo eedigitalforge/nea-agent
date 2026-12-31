@@ -277,7 +277,7 @@ async def test_si_insiste_sin_herramienta_no_miente(ctx_dueno, respx_mock):
     ]
     enviados: list[str] = []
     await dueno.turno_dueno(ctx, conv, CRM_CONV_ID, "ya voy a estar", await _enviar_falso(enviados))
-    assert enviados == [dueno.SIN_HACER]
+    assert enviados == [dueno.en_su_trato(ctx, dueno.SIN_HACER)]
 
 
 async def test_el_modo_cliente_sobrevive_un_redeploy():

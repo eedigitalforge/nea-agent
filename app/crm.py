@@ -364,6 +364,7 @@ class CrmClient:
         days: int | None = None,
         service: str | None = None,
         resource: str | None = None,
+        conservar: str | None = None,
     ) -> dict[str, Any]:
         """Huecos + `query`: hasta dónde llega lo consultado.
 
@@ -388,6 +389,9 @@ class CrmClient:
             params["service"] = service
         if resource:
             params["resource"] = resource
+        if conservar:
+            # Kora: la hora de «ahorita» que el cliente ya aceptó.
+            params["conservar"] = conservar
         resp = await self._request("GET", "/api/bot/availability", params=params)
         _404_de_agenda(resp, "availability")
         rechazo = _catalogo_rechazado(resp)
@@ -407,6 +411,8 @@ class CrmClient:
             "seleccion": data.get("seleccion"),
             # Kora: horas de anticipación mínima del negocio (para «hoy»).
             "avisoMinimoHoras": data.get("avisoMinimoHoras"),
+            # Kora: la hora a la que hay lugar para YA (None = ahorita no).
+            "ahorita": data.get("ahorita"),
         }
 
     # --- Kora: modo dueño ------------------------------------------------
@@ -423,6 +429,13 @@ class CrmClient:
         resp = await self._request(metodo, "/api/bot/dueno/bloqueos", json=cuerpo)
         if resp.status_code not in (200, 201):
             raise CrmConflict(_conflict_code(resp) or f"bloqueo_{resp.status_code}", _payload(resp))
+        return resp.json()
+
+    async def dueno_llegada(self, metodo: str, cuerpo: dict[str, Any]) -> dict[str, Any]:
+        """POST = apuntar a quien entró sin cita; DELETE = quitar al último apuntado."""
+        resp = await self._request(metodo, "/api/bot/dueno/llegadas", json=cuerpo)
+        if resp.status_code not in (200, 201):
+            raise CrmConflict(_conflict_code(resp) or f"llegada_{resp.status_code}", _payload(resp))
         return resp.json()
 
     async def sondear_agenda(self, timeout: float | None = None) -> bool | None:
@@ -563,6 +576,30 @@ class CrmClient:
             raise CrmError(f"servicios devolvió {resp.status_code}")
         data: dict[str, Any] = resp.json()
         return data
+
+    async def mandar_enlace(self, conversation_id: str, saludo: str | None = None) -> str:
+        """Kora: el botón «Agendar cita» con el enlace personal. Devuelve lo que
+        recibió el cliente (sin la dirección: el agente no la conoce)."""
+        body: dict[str, Any] = {"conversationId": conversation_id}
+        if saludo:
+            body["saludo"] = saludo[:700]
+        resp = await self._request("POST", "/api/bot/enlace", json=body, timeout=30.0)
+        if resp.status_code in (404, 409):
+            raise CrmConflict(_conflict_code(resp) or "sin_enlace", _payload(resp))
+        if resp.status_code != 201:
+            raise CrmError(f"enlace devolvió {resp.status_code}")
+        return str(resp.json().get("texto") or "")
+
+    async def mandar_tarjeta(self, conversation_id: str) -> str:
+        """Kora: la imagen con los datos de su cita. Devuelve el pie."""
+        resp = await self._request(
+            "POST", "/api/bot/tarjeta", json={"conversationId": conversation_id}, timeout=45.0
+        )
+        if resp.status_code in (404, 409):
+            raise CrmConflict(_conflict_code(resp) or "sin_tarjeta", _payload(resp))
+        if resp.status_code != 200:
+            raise CrmError(f"tarjeta devolvió {resp.status_code}")
+        return str(resp.json().get("texto") or "")
 
     async def post_typing(self, conversation_id: str) -> None:
         """Marca leído + "escribiendo…" (007). Best-effort: sin reintentos."""
