@@ -21,7 +21,7 @@ SERVICIOS = f"{CRM_URL}/api/bot/servicios"
 TEXTO = "Elige aquí el servicio, el día y la hora que te sirvan."
 MENSAJE = (
     "Listo, Andrés. Tu cita quedó agendada para el jueves 7 de enero a las 10:00 a. m.\n\n"
-    "✂️ Corte · Q35 · 35 min\n\n¿Nos confirmas que vienes?"
+    "✂️ Corte · Q35 · 35 min\n\n¿Así está bien tu cita? Toca el botón y te mando tu tarjeta. Si quieres cambiar algo, escríbeme."
 )
 CITA = {"id": "bk", "label": "jueves, 7 de enero, 10:00", "startUtc": "2027-01-07T16:00:00Z", "service": "Corte"}
 
@@ -131,7 +131,7 @@ async def test_se_entera_de_la_cita_en_orden_y_una_sola_vez(sin_estricto):
     assert conv.phase != "descubrimiento"
 
 
-@pytest.mark.parametrize("texto,tipo", [("Confirmado", "interactive"), ("Sí", "text"), ("si, confirmo", "text"), ("ok gracias", "text"), ("Claro que sí", "text")])
+@pytest.mark.parametrize("texto,tipo", [("Sí, así está bien", "interactive"), ("Confirmado", "interactive"), ("Así está bien", "text"), ("está bien, gracias", "text"), ("Sí", "text"), ("si, confirmo", "text"), ("ok gracias", "text"), ("Claro que sí", "text")])
 async def test_confirmado_manda_la_tarjeta_sin_el_modelo(sin_estricto, texto, tipo):
     c = Caso(sin_estricto)
     c.aparta()

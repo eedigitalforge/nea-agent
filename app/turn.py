@@ -592,7 +592,7 @@ async def run_turn(
         return
 
     user_text = "\n".join(parts)
-    # Kora: ¿contesta a «¿Nos confirmas que vienes?» de la cita de la página?
+    # Kora: ¿contesta a «¿Así está bien tu cita?» de la cita de la página?
     cita_en_pie = cita_pagina.cita_vigente(context) if cita_pagina.activa(context) else None
     confirma_cita = cita_en_pie is not None and cita_pagina.confirma(
         inbound, await ctx.store.recent_messages(conv.id, 10)
@@ -621,7 +621,7 @@ async def run_turn(
             await ctx.store.update_conversation(conv.id, followup_due_at=None)
             return
 
-    # --- Kora: «Confirmado» → su tarjeta, sin pasar por el modelo ----------
+    # --- Kora: «Sí, así está bien» → su tarjeta, sin pasar por el modelo ----------
     if confirma_cita and cita_en_pie is not None:
         recibido = await cita_pagina.mandar_tarjeta(ctx, str(crm_conv_id), cita_en_pie)
         if recibido:

@@ -7,7 +7,7 @@ que el agente necesita para no perderse:
 
 - `recordar`: suma a su memoria la confirmación que mandó el CRM. Sin eso, el
   historial termina en el botón y el agente seguiría ofreciendo agendar.
-- `confirma`: el cliente tocó «Confirmado» (o contestó «sí» a esa pregunta).
+- `confirma`: el cliente tocó «Sí, así está bien» (o contestó que sí a esa pregunta).
   Se le manda su tarjeta sin preguntarle al modelo.
 - `pide_enlace` / `ya_dijo_cuando`: a quién se le manda el botón y a quién no.
 
@@ -27,13 +27,15 @@ from app.state import AppContext, Conversation, InboundMessage, utcnow
 logger = logging.getLogger("nea.cita_pagina")
 
 # Los tres textos los escribe el CRM (reserva-mensajes.ts y bot/enlace).
-PREGUNTA_SI_VIENE = "¿Nos confirmas que vienes?"
+# Las segundas son las de antes del 31 dic: quien ya las recibió puede tocarlas.
+PREGUNTAS_CITA = ("¿Así está bien tu cita?", "¿Nos confirmas que vienes?")
+BOTONES_CITA = ("Sí, así está bien", "Confirmado")
 MARCA_ENLACE = "[Agendar cita]"
 MARCA_RESERVADA = "quedó agendada"
 
 _AFIRMA = re.compile(
     r"^\W*(?:(?:s[ií]+|claro|ok(?:ay)?|dale|va|vaya|listo|perfecto|cabal|por supuesto|de una)\W+)*"
-    r"(?:confirmad[oa]|confirmo|s[ií]+|claro(?: que si)?|ok(?:ay)?|dale|va|vaya|listo|perfecto|cabal|"
+    r"(?:(?:as[ií] )?est[aá] (?:bien|perfecta?|correcta?)|as[ií] (?:es|mero)|as[ií]|correcta?|confirmad[oa]|confirmo|s[ií]+|claro(?: que si)?|ok(?:ay)?|dale|va|vaya|listo|perfecto|cabal|"
     r"por supuesto|de una|ah[ií] (?:estare|llego|voy)|si (?:voy|llego|vengo))(?:\W+gracias)?\W*$"
 )
 _PIDE_ENLACE = re.compile(r"\b(?:link|enlace|boton)\b")
@@ -85,7 +87,7 @@ async def recordar(ctx: AppContext, conv: Conversation, context: dict[str, Any])
 
 
 def confirma(inbound: list[InboundMessage], previos: list[Any]) -> bool:
-    """¿Este mensaje contesta que sí a «¿Nos confirmas que vienes?»?
+    """¿Este mensaje contesta que sí a «¿Así está bien tu cita?»?
 
     El botón vale aunque lo toque días después; escrito, solo si esa pregunta
     fue lo último que se le dijo.
@@ -93,10 +95,10 @@ def confirma(inbound: list[InboundMessage], previos: list[Any]) -> bool:
     textos = [(m.text or "").strip() for m in inbound]
     if not textos or not all(textos):
         return False
-    if all(m.type in ("interactive", "button") and t == "Confirmado" for m, t in zip(inbound, textos)):
+    if all(m.type in ("interactive", "button") and t in BOTONES_CITA for m, t in zip(inbound, textos)):
         return True
     ultimo = next((m.content or "" for m in reversed(previos) if m.role == "assistant"), "")
-    return PREGUNTA_SI_VIENE in ultimo and all(_AFIRMA.match(_plano(t)) for t in textos)
+    return any(p in ultimo for p in PREGUNTAS_CITA) and all(_AFIRMA.match(_plano(t)) for t in textos)
 
 
 async def mandar_tarjeta(ctx: AppContext, crm_conv_id: str, cita: dict[str, Any]) -> str | None:
@@ -106,7 +108,7 @@ async def mandar_tarjeta(ctx: AppContext, crm_conv_id: str, cita: dict[str, Any]
     except CrmError as exc:
         logger.warning("no salió la tarjeta de la cita (%s) — va en texto", exc)
     texto = (
-        f"¡Gracias por confirmar! Te esperamos: {cita.get('label') or 'tu cita sigue en pie'}. "
+        f"¡Listo! Te esperamos: {cita.get('label') or 'tu cita sigue en pie'}. "
         "Si necesitas moverla o cancelarla, escríbenos por aquí."
     )
     try:
