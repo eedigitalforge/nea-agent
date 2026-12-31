@@ -1407,6 +1407,7 @@ class ToolRuntime:
         nombre_guardado: str | None = None,
         cita_activa: dict[str, Any] | None = None,
         textos_flujo: list[str] | None = None,
+        textos_platica: list[str] | None = None,
         cita_avisada: bool = False,
         pagina: bool = False,
         enlace_enviado: bool = False,
@@ -1426,6 +1427,8 @@ class ToolRuntime:
         # Kora: lo que escribió en ESTE flujo (desde la última cita
         # confirmada/movida/cancelada). Ahí se busca lo que ya escogió.
         self._textos_flujo = None if textos_flujo is None else list(textos_flujo)
+        # Lo que dijo en ESTA plática (sin lo de otros días): decide el botón.
+        self._textos_platica = textos_platica
         self._cita_avisada = cita_avisada
         # Kora: la página guarda citas → el primer paso es el botón con su
         # enlace; ya enviado en este pedido, se sigue por el chat.
@@ -1831,7 +1834,9 @@ class ToolRuntime:
 
     def _quiere_ya(self) -> bool:
         """Kora: pidió que lo atiendan ahorita, y este negocio acepta."""
-        return self._ahorita and quiere_ahorita(self._textos_elegidos(), _zona_del_negocio(self._ctx))
+        platica = self._textos_platica
+        textos = self._textos_elegidos() if platica is None else platica
+        return self._ahorita and quiere_ahorita(textos, _zona_del_negocio(self._ctx))
 
     async def _ya_ofrecida(self) -> dict[str, Any] | None:
         """Le acabo de ofrecer «2:15» y contesta su nombre o «sí»: es ESA hora, no otra nueva.
@@ -2647,6 +2652,18 @@ class ToolRuntime:
             _PREGUNTA_HORAS.search(_sin_acentos(t or "")) for t in textos[-3:-1]
         )
 
+    async def saludar_con_enlace(self) -> bool:
+        """El que vuelve y solo saluda recibe su saludo con el botón «Agendar cita»."""
+        platica = [_sin_acentos(t or "") for t in self._textos_platica or []]
+        if not self._pagina or not platica or not all(_SOLO_SALUDO.match(t) for t in platica):
+            return False
+        nombre = (self._nombre_guardado or "").split()
+        hola = f"¡Hola de nuevo, {nombre[0]}! 👋" if nombre else "¡Hola de nuevo! 👋"
+        try:
+            return bool(await self._mandar_enlace(hola))
+        except CrmError:
+            return False  # pausada o sin ventana: lo resuelve el camino de siempre
+
     async def _mandar_enlace(self, saludo: str | None = None) -> dict[str, Any] | None:
         """Kora: el botón «Agendar cita», una vez por pedido; None = sigue por el chat.
 
@@ -2661,7 +2678,8 @@ class ToolRuntime:
         if not otra_vez:
             if self._enlace_enviado or self.servicios_mostrados or self.lista_enviada:
                 return None
-            flujo = [t or "" for t in self._textos_elegidos()]
+            platica = self._textos_platica
+            flujo = [t or "" for t in (self._textos_elegidos() if platica is None else platica)]
             if self._quiere_ya() or _dia_dicho(flujo, _zona_del_negocio(self._ctx)) or any(_pidio_hora(t) or _FECHA_EN_TEXTO.search(t) for t in flujo):
                 return None
             if _PIDE_MENU.search(ultimo) or self._horario_en_conocimiento():

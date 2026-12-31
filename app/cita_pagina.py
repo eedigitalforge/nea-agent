@@ -148,6 +148,21 @@ def enlace_en_flujo(mensajes: list[Any], cierres: tuple[str, ...]) -> bool:
     return False
 
 
+PAUSA_PLATICA = timedelta(hours=6)
+
+
+def de_ahora(mensajes: list[Any]) -> list[Any]:
+    """Los mensajes de ESTA plática: desde el último silencio de 6 horas.
+
+    Kora (31 dic, en vivo): el «viernes» que dijo la semana pasada, o el botón
+    de aquel día (dura 23 horas), no deciden si hoy le toca el botón.
+    """
+    i = len(mensajes) - 1
+    while i > 0 and mensajes[i].created_at - mensajes[i - 1].created_at < PAUSA_PLATICA:
+        i -= 1
+    return mensajes[max(i, 0):]
+
+
 NOTA_ENLACE = (
     "Al cliente ya le llegó el botón «Agendar cita», que abre la página donde aparta su cita él "
     "solo. NUNCA escribas una dirección ni un enlace, y no digas que su cita quedó guardada: "

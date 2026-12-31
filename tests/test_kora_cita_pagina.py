@@ -192,3 +192,49 @@ def test_solo_saludo():
     assert cita_pagina.solo_saludo("¡Hola de nuevo, Ana! ¿Con qué barbero quieres? Toca «Elegir» 👇") == "¡Hola de nuevo, Ana!"
     assert cita_pagina.solo_saludo("¡Hola! 👋 Soy Kora, la asistente de El Quetzal.") == "¡Hola! 👋 Soy Kora, la asistente de El Quetzal."
     assert cita_pagina.solo_saludo("¿Qué servicio quieres?") is None
+
+
+async def _otro_dia(c, *mensajes):
+    """Una plática de hace dos días, ya guardada."""
+    conv = await c.ctx.store.get_or_create_conversation(IDENTITY)
+    for role, texto in mensajes:
+        m = await c.ctx.store.add_message(conv.id, role, texto)
+        if m is None:
+            m = (await c.ctx.store.recent_messages(conv.id, 1))[-1]
+        m.created_at -= timedelta(days=2)
+
+
+async def test_el_que_vuelve_y_saluda_recibe_el_boton(respx_mock):
+    """En vivo (31 dic): Eldin ya había platicado; a «Hola» le contestaron sin botón."""
+    c = Caso(respx_mock)
+    await _otro_dia(c, ("user", "Quiero corte para el viernes"), ("assistant", "¿A qué hora?\n[Agendar cita]"))
+    await c.escribe("Hola")
+    assert json.loads(c.enlace.calls[0].request.content)["saludo"].startswith("¡Hola de nuevo")
+    assert (await c.ctx.store.recent_messages(1, 1))[-1].content == f"{TEXTO}\n{cita_pagina.MARCA_ENLACE}"
+    assert c.enviados == [] and c.ctx.llm.calls == []
+
+
+async def test_saluda_dos_veces_y_no_se_repite_el_boton(respx_mock):
+    c = Caso(respx_mock)
+    await _otro_dia(c, ("user", "Hola"), ("assistant", "¡Hola!"))
+    await c.escribe("Hola")
+    await c.escribe("Buenas", LlmReply(content="Aquí estoy, ¿en qué te ayudo?", tool_calls=[]))
+    assert len(c.enlace.calls) == 1 and c.enviados == ["Aquí estoy, ¿en qué te ayudo?"]
+
+
+async def test_con_cita_o_a_media_platica_no_se_mete(respx_mock):
+    c = Caso(respx_mock, cita=CITA)
+    await _otro_dia(c, ("user", "Hola"), ("assistant", "¡Hola!"))
+    await c.escribe("Hola", LlmReply(content="Hola, dime.", tool_calls=[]))
+    assert not c.enlace.called
+    c.cita = None
+    await c.escribe("¿cuánto cuesta?", LlmReply(content="Q35.", tool_calls=[]))
+    await c.escribe("Hola", LlmReply(content="Dime.", tool_calls=[]))
+    assert not c.enlace.called
+
+
+async def test_lo_que_dijo_otro_dia_no_le_quita_el_boton(respx_mock):
+    c = Caso(respx_mock)
+    await _otro_dia(c, ("user", "Quiero corte para el viernes a las 4"), ("assistant", "Listo, dime tu nombre"))
+    await c.escribe("quiero una cita", LlmReply(content=None, tool_calls=[ToolCall(id="t", name="show_services", arguments={})]))
+    assert c.enlace.called

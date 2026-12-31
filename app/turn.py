@@ -719,14 +719,15 @@ async def run_turn(
         cita_vieja.anotar_historial(messages, desfase_cita)
         messages.append({"role": "system", "content": desfase_cita.nota})
     pagina = cita_pagina.activa(context) and cita_en_pie is None
-    enlace_enviado = pagina and cita_pagina.enlace_en_flujo(recientes, _FIN_DE_FLUJO)
+    platica = cita_pagina.de_ahora(recientes)
+    enlace_enviado = pagina and cita_pagina.enlace_en_flujo(platica, _FIN_DE_FLUJO)
     if enlace_enviado:
         messages.append({"role": "system", "content": cita_pagina.NOTA_ENLACE})
     # Kora: «¿tienes espacio ahorita?» se contesta de una, sin mandarlo a la página.
     ahorita = (context or {}).get("agendaAhorita") is True
-    if ahorita and quiere_ahorita(_textos_del_flujo(recientes)):
+    if ahorita and quiere_ahorita(_textos_del_flujo(platica)):
         messages.append({"role": "system", "content": NOTA_AHORITA})
-    elif ahorita and prefiere_mas_tarde(_textos_del_flujo(recientes)):
+    elif ahorita and prefiere_mas_tarde(_textos_del_flujo(platica)):
         messages.append({"role": "system", "content": NOTA_MAS_TARDE})
     if image_uris:
         # El último user message de este turno se vuelve multimodal: el
@@ -745,6 +746,7 @@ async def run_turn(
         profile=profile,
         textos_cliente=[m.content for m in history if m.role == "user"],
         textos_flujo=_textos_del_flujo(recientes),
+        textos_platica=_textos_del_flujo(platica),
         cita_avisada=_cita_avisada(recientes),
         nombre_guardado=_nombre_de_ficha(context),
         cita_activa=((context or {}).get("booking") or {}).get("next")
@@ -754,8 +756,20 @@ async def run_turn(
         enlace_enviado=enlace_enviado,
         ahorita=ahorita,
     )
+    # Kora (31 dic, en vivo): a quien ya había platicado antes, «Hola» lo
+    # contestaba el modelo a su manera y se quedaba sin el botón. Al que vuelve
+    # se le saluda y se le manda, sin pasar por la IA. El que escribe por
+    # primera vez sigue igual: su bienvenida la redacta el modelo.
+    ya_salio = False
+    if (
+        any(m.role == "assistant" for m in recientes)
+        and not image_uris
+        and streak < 3
+        and not cerrar_sin_rumbo
+    ):
+        ya_salio = await runtime.saludar_con_enlace()
     try:
-        final_text = await _tool_loop(ctx, messages, runtime)
+        final_text = "" if ya_salio else await _tool_loop(ctx, messages, runtime)
     except LlmExhausted as exc:
         if not _ya_le_llego_algo(runtime):
             logger.error(
