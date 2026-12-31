@@ -119,7 +119,7 @@ async def mandar_tarjeta(ctx: AppContext, crm_conv_id: str, cita: dict[str, Any]
     return texto
 
 
-_DE_LA_LISTA = re.compile(r"\?|👇|\b(?:toca|toque|elige|elegir|escoge|lista|servicios?|barberos?|boton)\b")
+_DE_LA_LISTA = re.compile(r"\?|👇|\b(?:toca|toque|elige|elegir|escoge|lista|menu|servicios?|barberos?|boton)\b")
 
 
 def solo_saludo(saludo: str | None) -> str | None:

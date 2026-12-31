@@ -1003,8 +1003,10 @@ def texto_cita_activa(cita: dict[str, Any], nombre: str | None = None) -> str:
 # Sobre texto sin acentos.
 _DICE_QUE_YA_QUEDO = re.compile(
     r"\bquedo (?:movid|cambiad|reagendad|reprogramad|pasad|agendad|apartad|reservad|confirmad)"
+    r"|\b(?:hora|cita|lugar|espacio|corte|cejas) (?:ya )?(?:te )?quedo\b"
     r"|\b(?:fue|ha sido) (?:movid|cambiad|reagendad|reprogramad)|\bla movi\b|\bya (?:te )?la (?:cambie|pase|reagende)\b"
 )
+_BOTON_ESCRITO = re.compile(r"\[(?:Agendar cita|Ver servicios|Ver horas|Elegir[^\]\n]*|S[ií], as[ií] est[aá] bien|Confirmado)\]", re.IGNORECASE)
 _DICE_CANCELADA = re.compile(
     r"\b(quedo|fue|ya esta|esta|ya quedo)\s+(cancelad|anulad)|\b(la|lo|ya la) cancele\b|\bcancele tu cita"
 )
@@ -1504,7 +1506,7 @@ class ToolRuntime:
             if name == "update_ficha":
                 return await self._update_ficha(args)
             if name == "propose_slots":
-                ofrecidos = await self._propose_slots(args)
+                ofrecidos = self._si_ya_tiene_cita(await self._propose_slots(args))
                 if ofrecidos.get("ok"):
                     # Kora: el precio va en la confirmación, antes del «sí».
                     ofrecidos["al_pedir_el_si"] = _pregunta_del_si(ofrecidos)
@@ -1632,6 +1634,9 @@ class ToolRuntime:
                 if exc.code == "service_required" and not servicio
                 else None
             )
+            if not dicho and exc.code == "service_required" and not servicio and not self.cancelacion:
+                # Kora: va una cita por cliente, así que pide horas para la que ya tiene.
+                dicho = _servicio_dicho([_texto((self._cita_activa or {}).get("service")) or ""], exc.services)
             if not dicho:
                 if exc.code == "service_required" and exc.services and self._textos_cliente is not None:
                     return await self._horas_primero(fecha, recurso, exc.services)
@@ -2353,6 +2358,14 @@ class ToolRuntime:
         """
         if not texto or self.booking_confirmation:
             return None
+        if _BOTON_ESCRITO.search(texto):
+            # Kora (31 dic, ensayo): copió del historial «[Agendar cita]», que no es un botón.
+            return (
+                "escribiste un botón a mano entre corchetes y el cliente no puede tocarlo. Los botones "
+                "los manda la herramienta. Si dijo que sí a una hora que le ofreciste, llama "
+                "reschedule_session (ya tiene cita) o book_session (no tiene) ahora; si pide el botón, "
+                "show_services; si no, contéstale sin corchetes"
+            )
         if (
             "?" not in texto
             and _MENCIONA_HORA.search(texto)
@@ -2811,6 +2824,27 @@ class ToolRuntime:
                 "reschedule_session. Si quiere cancelarla: cancel_booking."
             ),
         }
+
+    def _si_ya_tiene_cita(self, horas: dict[str, Any]) -> dict[str, Any]:
+        """Kora (31 dic, en vivo): con cita el lunes pidió «ahorita»; le ofreció la hora, dijo
+        «tu cita del lunes sigue igual» y al «sí» le contestó que no se podía. Va una por
+        cliente: desde la oferta se le pregunta si la mueve."""
+        cita = self._cita_activa
+        if not cita or self.cancelacion or self.booked or not horas.get("ok"):
+            return horas
+        cual = _HORA_24.sub(_a_12, _texto(cita.get("label")) or "la que agendó")
+        servicio = _texto(cita.get("service"))
+        horas["ya_tiene_cita"] = cual
+        horas["instrucciones"] = (
+            f"{horas.get('instrucciones') or ''} OJO: el cliente YA TIENE una cita ({cual}"
+            f"{', ' + servicio if servicio else ''}) y va UNA por cliente. NO le ofrezcas otra aparte ni "
+            "digas que la que tiene sigue igual: en el mismo mensaje recuérdale esa cita y pregúntale si "
+            "se la MUEVES a la hora que escoja («Ya tienes tu cita del … ¿Te la paso para … a las …?»). "
+            "Ya tienes su nombre: no se lo pidas. Cuando diga que sí, llama reschedule_session con ese "
+            "start_utc, NUNCA book_session."
+            + (f" Al moverla sigue siendo de {servicio}: si pidió otro servicio, díselo." if servicio else "")
+        ).strip()
+        return horas
 
     def _textos_elegidos(self) -> list[str]:
         """Donde se busca lo que ya escogió: el flujo entero o, sin él, lo reciente."""

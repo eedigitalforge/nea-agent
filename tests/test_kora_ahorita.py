@@ -120,6 +120,35 @@ async def test_sin_servicio_primero_lo_escoge(respx_mock):
     assert not c.lista.called and not c.enlace.called and c.enviados == ["¿Qué servicio quieres: Corte o Cejas?"]
 
 
+@pytest.mark.parametrize("args", [{"servicio": "Corte"}, {}])
+async def test_con_cita_ofrece_moverla_desde_el_principio(respx_mock, args):
+    """En vivo (31 dic): le ofreció la hora y al «sí» le dijo que ya tenía cita."""
+    c = Caso(respx_mock)
+    ctx = crm_context()
+    ctx["agendaAhorita"], ctx["paginaReservas"] = True, {"ultima": None}
+    ctx["contact"]["ficha"] = {"nombre": "Luis Díaz"}
+    ctx["booking"] = {"next": {"id": "bk", "label": "lunes, 4 de enero, 14:00", "service": "Corte"}, "lastClosed": None}
+    respx_mock.get(f"{CRM_URL}/api/bot/context").mock(return_value=httpx.Response(200, json=ctx))
+    await c.escribe("¿Me atiendes ahorita?", _h("propose_slots", **args), _dice("¿Te la paso para hoy?"))
+    r = c.resultado()
+    assert r["hay_lugar_ahorita"] is True and "2:00 p. m." in r["ya_tiene_cita"]
+    assert "reschedule_session" in r["instrucciones"] and "NUNCA book_session" in r["instrucciones"]
+
+
+async def test_no_dice_que_quedo_ni_escribe_botones_sin_mover_nada(respx_mock):
+    """Ensayo (31 dic): al «sí» contestó «Tu hora quedó: …» y «[Agendar cita]», sin mover la cita."""
+    c = Caso(respx_mock)
+    ctx = crm_context()
+    ctx["agendaAhorita"], ctx["paginaReservas"] = True, {"ultima": None}
+    ctx["booking"] = {"next": {"id": "bk", "label": "lunes, 4 de enero, 14:00", "service": "Corte"}, "lastClosed": None}
+    respx_mock.get(f"{CRM_URL}/api/bot/context").mock(return_value=httpx.Response(200, json=ctx))
+    await c.escribe("sí", _dice("Perfecto. Tu hora quedó: miércoles 6 de enero, 10:00 a. m."), _dice("¿Te la muevo?"))
+    assert c.enviados == ["¿Te la muevo?"]
+    c.enviados.clear()
+    await c.escribe("dale", _dice("Solo elige aquí.\n[Agendar cita]"), _dice("¿A qué hora la quieres?"))
+    assert c.enviados == ["¿A qué hora la quieres?"]
+
+
 async def test_apagado_no_cambia_nada(respx_mock):
     c = Caso(respx_mock, activa=False)
     await c.escribe("¿Tienes espacio ahorita para un corte?", _h("propose_slots", servicio="Corte"), _dice("Dime."))
