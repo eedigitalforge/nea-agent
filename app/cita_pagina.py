@@ -101,6 +101,15 @@ def confirma(inbound: list[InboundMessage], previos: list[Any]) -> bool:
     return any(p in ultimo for p in PREGUNTAS_CITA) and all(_AFIRMA.match(_plano(t)) for t in textos)
 
 
+async def solo_tarjeta(ctx: AppContext, crm_conv_id: str) -> str | None:
+    """La imagen de la cita recién hecha por el chat. Si no sale, ya tiene el texto."""
+    try:
+        return await ctx.crm.mandar_tarjeta(crm_conv_id)
+    except CrmError as exc:
+        logger.warning("no salió la imagen de la cita del chat (%s) — se queda con el texto", exc)
+        return None
+
+
 async def mandar_tarjeta(ctx: AppContext, crm_conv_id: str, cita: dict[str, Any]) -> str | None:
     """La tarjeta de la cita. Devuelve lo que recibió, o None si no salió nada."""
     try:

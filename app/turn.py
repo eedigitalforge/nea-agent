@@ -847,6 +847,12 @@ async def run_turn(
         sent = await _send(ctx, conv.id, str(crm_conv_id), final_text)
         if sent:
             await ctx.store.add_message(conv.id, "assistant", final_text)
+    # Kora (31 dic, Eldin): la cita hecha o movida por el chat también lleva su
+    # imagen, como la de la página. Ya dijo que sí: va de una vez.
+    if sent and runtime.booking_confirmation and cita_pagina.activa(context):
+        pie = await cita_pagina.solo_tarjeta(ctx, str(crm_conv_id))
+        if pie:
+            await ctx.store.add_message(conv.id, "assistant", pie)
     # Kora: si canceló y el modelo no dijo nada (en vivo, 1 dic), el cliente
     # se entera igual.
     if not sent and runtime.cancelacion:
