@@ -115,8 +115,9 @@ async def test_si_esta_ocupado_da_la_siguiente_libre(respx_mock):
 
 async def test_sin_servicio_primero_lo_escoge(respx_mock):
     c = Caso(respx_mock)
-    await c.escribe("¿Estás libre ahorita?", _h("propose_slots"), _h("show_services", saludo="¡Hola!"), _dice(""))
-    assert c.lista.called and not c.enlace.called and c.enviados == []
+    await c.escribe("¿Estás libre ahorita?", _h("propose_slots"), _dice("¿Qué servicio quieres: Corte o Cejas?"))
+    assert c.resultado()["servicios_validos"] == ["Corte", "Cejas"]
+    assert not c.lista.called and not c.enlace.called and c.enviados == ["¿Qué servicio quieres: Corte o Cejas?"]
 
 
 async def test_apagado_no_cambia_nada(respx_mock):

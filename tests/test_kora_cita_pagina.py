@@ -95,19 +95,47 @@ async def test_apagada_todo_sigue_igual(sin_estricto):
     assert c.lista.called and not c.enlace.called
 
 
-@pytest.mark.parametrize("texto", ["Quiero un corte mañana", "¿Tienes a las 4?", "Corte el 7 de enero", "¿Qué servicios tienen?", "¿Cuál es el precio?"])
-async def test_no_va_a_quien_ya_dijo_cuando_o_pide_el_menu(sin_estricto, texto):
+@pytest.mark.parametrize("texto", ["Quiero un corte mañana", "¿Tienes a las 4?", "Corte el 7 de enero"])
+async def test_no_va_a_quien_ya_dijo_cuando(sin_estricto, texto):
     c = Caso(sin_estricto)
-    sin_estricto.get(f"{CRM_URL}/api/bot/availability").mock(return_value=httpx.Response(200, json={"slots": []}))
+    sin_estricto.get(f"{CRM_URL}/api/bot/availability").mock(side_effect=lambda q: httpx.Response(200, json={"slots": []}) if "service" in q.url.params else httpx.Response(422, json={"error": {"code": "service_required"}, "services": ["Corte", "Cejas"]}))
     await c.escribe(texto, _herramienta("show_services"), LlmReply(content="Claro, dime.", tool_calls=[]), LlmReply(content="Claro.", tool_calls=[]))
-    assert not c.enlace.called
+    assert not c.enlace.called and not c.lista.called
+
+
+@pytest.mark.parametrize("texto", ["¿Qué servicios tienen?", "¿Cuál es el precio?", "¿Cuánto cobran?"])
+async def test_si_pregunta_servicios_van_los_precios_con_el_boton(sin_estricto, texto):
+    c = Caso(sin_estricto)
+    await c.escribe("Hola", _herramienta("show_services", saludo="¡Hola!"), NADA)
+    await c.escribe(texto, _herramienta("show_services"), NADA)
+    assert c.enlace.call_count == 2 and not c.lista.called
+    assert json.loads(c.enlace.calls[1].request.content)["precios"] is True
+
+
+@pytest.mark.parametrize("cita", [None, CITA])
+async def test_la_lista_vieja_no_sale_nunca(sin_estricto, cita):
+    """En vivo (31 dic): al segundo «Hola» le llegó la lista «Ver servicios»."""
+    c = Caso(sin_estricto, cita=cita)
+    sin_estricto.post(f"{CRM_URL}/api/bot/barberos").mock(return_value=httpx.Response(409, json={"error": {"code": "un_solo_barbero"}}))
+    sin_estricto.post(f"{CRM_URL}/api/bot/handoff").mock(return_value=httpx.Response(200, json={"ok": True}))
+    for texto in ("Hola", "Hola", "quiero una cita", "para mañana", "a las 3", "¿tienes ahorita?", "¿qué hacen?", "no sé", "otro"):
+        for h in ("show_services", "show_barbers", "propose_slots"):
+            await c.escribe(texto, _herramienta(h), LlmReply(content="¿Qué servicio quieres: Corte o Cejas?", tool_calls=[]), LlmReply(content="Dime.", tool_calls=[]))
+    assert not c.lista.called
+
+
+async def test_un_dia_sin_servicio_recibe_el_boton(sin_estricto):
+    c = Caso(sin_estricto)
+    await c.escribe("Quiero una cita para mañana", _herramienta("show_services"), NADA)
+    assert c.enlace.call_count == 1 and not c.lista.called
 
 
 async def test_una_vez_por_pedido_y_otra_si_lo_pide(sin_estricto):
     c = Caso(sin_estricto)
     await c.escribe("Hola", _herramienta("show_services", saludo="¡Hola!"), NADA)
-    await c.escribe("mejor por aquí", _herramienta("show_services"), NADA)
-    assert c.enlace.call_count == 1 and c.lista.called
+    await c.escribe("mejor por aquí", _herramienta("show_services"), LlmReply(content="¿Qué servicio quieres: Corte o Cejas?", tool_calls=[]))
+    assert c.enlace.call_count == 1 and not c.lista.called
+    assert c.enviados == ["¿Qué servicio quieres: Corte o Cejas?"]
     assert any("ya le llegó el botón" in str(m["content"]) for m in c.ctx.llm.calls[0]["messages"] if m["role"] == "system")
     await c.escribe("no me abre el link", _herramienta("show_services"), NADA)
     assert c.enlace.call_count == 2
@@ -116,8 +144,8 @@ async def test_una_vez_por_pedido_y_otra_si_lo_pide(sin_estricto):
 async def test_si_el_boton_no_sale_agenda_por_el_chat(sin_estricto):
     c = Caso(sin_estricto)
     c.enlace.mock(return_value=httpx.Response(502, json={"error": {"code": "meta_error"}}))
-    await c.escribe("Hola", _herramienta("show_services", saludo="¡Hola!"), NADA)
-    assert c.lista.called
+    await c.escribe("Hola", _herramienta("show_services", saludo="¡Hola!"), LlmReply(content="¡Hola! ¿Qué servicio quieres: Corte o Cejas?", tool_calls=[]))
+    assert not c.lista.called and c.enviados == ["¡Hola! ¿Qué servicio quieres: Corte o Cejas?"]
 
 
 async def test_se_entera_de_la_cita_en_orden_y_una_sola_vez(sin_estricto):
@@ -225,12 +253,14 @@ async def test_conocido_sin_platica_guardada_tambien(respx_mock):
     assert c.ctx.llm.calls == []
 
 
-async def test_saluda_dos_veces_y_no_se_repite_el_boton(respx_mock):
+@pytest.mark.parametrize("otra", ["Buenas", "Hola", "Buena días", "Hola buenas tardes"])
+async def test_saluda_dos_veces_y_recibe_el_boton_otra_vez(respx_mock, otra):
     c = Caso(respx_mock)
     await _otro_dia(c, ("user", "Hola"), ("assistant", "¡Hola!"))
     await c.escribe("Hola")
-    await c.escribe("Buenas", LlmReply(content="Aquí estoy, ¿en qué te ayudo?", tool_calls=[]))
-    assert len(c.enlace.calls) == 1 and c.enviados == ["Aquí estoy, ¿en qué te ayudo?"]
+    await c.escribe(otra)
+    assert len(c.enlace.calls) == 2 and not c.lista.called
+    assert c.enviados == [] and c.ctx.llm.calls == []
 
 
 async def test_con_cita_o_a_media_platica_no_se_mete(respx_mock):

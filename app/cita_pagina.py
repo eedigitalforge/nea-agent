@@ -170,5 +170,6 @@ NOTA_ENLACE = (
     "solo. NUNCA escribas una dirección ni un enlace, y no digas que su cita quedó guardada: "
     "cuando la aparte ahí, aparece en CONTEXTO ACTUAL. Si sigue escribiendo por aquí (dice un "
     "servicio, un día o una hora), agéndalo por este chat como siempre, sin insistirle con el botón. "
-    "Si pide el enlace otra vez o dice que no le abre, llama show_services: le manda uno nuevo."
+    "Si saluda otra vez, pregunta qué servicios hay o los precios de todo, pide el enlace o dice que "
+    "no le abre, llama show_services: le manda el botón de nuevo."
 )

@@ -577,12 +577,18 @@ class CrmClient:
         data: dict[str, Any] = resp.json()
         return data
 
-    async def mandar_enlace(self, conversation_id: str, saludo: str | None = None) -> str:
+    async def mandar_enlace(
+        self, conversation_id: str, saludo: str | None = None, precios: bool = False
+    ) -> str:
         """Kora: el botón «Agendar cita» con el enlace personal. Devuelve lo que
-        recibió el cliente (sin la dirección: el agente no la conoce)."""
+        recibió el cliente (sin la dirección: el agente no la conoce).
+
+        `precios`: con los servicios y sus precios arriba del botón."""
         body: dict[str, Any] = {"conversationId": conversation_id}
         if saludo:
             body["saludo"] = saludo[:700]
+        if precios:
+            body["precios"] = True
         resp = await self._request("POST", "/api/bot/enlace", json=body, timeout=30.0)
         if resp.status_code in (404, 409):
             raise CrmConflict(_conflict_code(resp) or "sin_enlace", _payload(resp))

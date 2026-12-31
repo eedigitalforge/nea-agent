@@ -759,6 +759,7 @@ async def run_turn(
         if isinstance((context or {}).get("booking"), dict)
         else None,
         pagina=pagina,
+        sin_menu=cita_pagina.activa(context),
         enlace_enviado=enlace_enviado,
         ahorita=ahorita,
     )

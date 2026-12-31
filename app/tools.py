@@ -1008,6 +1008,7 @@ _DICE_QUE_YA_QUEDO = re.compile(
 _DICE_CANCELADA = re.compile(
     r"\b(quedo|fue|ya esta|esta|ya quedo)\s+(cancelad|anulad)|\b(la|lo|ya la) cancele\b|\bcancele tu cita"
 )
+_PIDE_PRECIOS = re.compile(r"\b(servicios?|menu|lista|precios?|cuanto (cuesta|cobran?|vale|sale)n?|que (tienen|hacen|ofrecen))\b")
 _PIDE_MENU = re.compile(r"servicio|menu|lista|precio|otro|cambi|que (tienen|hacen|ofrecen)")
 _QUIERE_PERSONA = re.compile(r"\b(hablar|persona|barbero|dueno|encargado|giuber)\b")
 _PIDE_CANCELAR = re.compile(r"\bcancel|\banul|\bno (voy a poder|voy a|podre|puedo) (ir|llegar|asistir)")
@@ -1300,8 +1301,8 @@ _FECHA_EN_TEXTO = re.compile(
     re.IGNORECASE,
 )
 _SOLO_SALUDO = re.compile(
-    r"^\W*(?:hola+|buenas|buenos dias|buen dia|buenas tardes|buenas noches|que tal|saludos)"
-    r"(?:\W+(?:buenas|buenos dias|buen dia|buenas tardes|buenas noches|tardes|noches|que tal))*\W*$"
+    r"^\W*(?:hola+|buen[ao]?s?(?: (?:dias?|tardes?|noches?))?|que tal|que onda|saludos)"
+    r"(?:\W+(?:hola+|buen[ao]?s?(?: (?:dias?|tardes?|noches?))?|dias?|tardes?|noches?|que tal|que onda))*\W*$"
 )
 _CITA_CERRADA = re.compile(r"\bqued(?:ó|o) (?:confirmada|movida|cancelada|agendada|reservada)\b", re.IGNORECASE)
 _DICE_QUE_SI = re.compile(
@@ -1410,6 +1411,7 @@ class ToolRuntime:
         textos_platica: list[str] | None = None,
         cita_avisada: bool = False,
         pagina: bool = False,
+        sin_menu: bool = False,
         enlace_enviado: bool = False,
         ahorita: bool = False,
     ) -> None:
@@ -1433,6 +1435,11 @@ class ToolRuntime:
         # Kora: la página guarda citas → el primer paso es el botón con su
         # enlace; ya enviado en este pedido, se sigue por el chat.
         self._pagina = pagina
+        # Kora (31 dic, Eldin): con la página, la lista «Ver servicios» ya no se
+        # manda nunca: va el botón o, si ya agenda por el chat, una pregunta.
+        self._sin_menu = sin_menu or pagina
+        self._pregunto_servicio = False
+        self._enlace_ahora: dict[str, Any] | None = None
         self._enlace_enviado = enlace_enviado
         # Kora: el negocio acepta a quien quiere venir ahorita mismo.
         self._ahorita = ahorita
@@ -2388,7 +2395,9 @@ class ToolRuntime:
             # corte + barba (GTQ 80)?» — opciones a mano en vez del menú.
             "?" in texto and len(_PRECIO.findall(texto)) >= 2 and not self.proposed
         )
-        if a_mano and not self.servicios_mostrados:
+        if a_mano and not self.servicios_mostrados and not self._pregunto_servicio and not (
+            self._sin_menu and (self._cita_activa or not self._pagina)
+        ):
             # En vivo (1 dic): escribió el menú a mano en vez de mandar la lista.
             return (
                 "escribiste la lista de servicios a mano. Para eso está "
@@ -2521,6 +2530,8 @@ class ToolRuntime:
         textos = self._textos_cliente or []
         ultimo = textos[-1] if textos else ""
         libres = huecos.get("horas_libres") or []
+        if self._sin_menu and self._quiere_ya():
+            return await self._en_vez_de_lista(servicios=servicios)
         if self._quiere_ya():
             # Si alcanza el tiempo depende del servicio: primero que lo escoja.
             return {
@@ -2585,6 +2596,22 @@ class ToolRuntime:
                     f"«{ultimo}» NO está libre ese día. Díselo en una frase y "
                     "pregúntale otra de las horas libres (nómbrale las más "
                     "cercanas). Todavía NO le mandes servicios."
+                ),
+            }
+        if self._sin_menu:
+            self._pregunto_servicio = True
+            hora = _hora12(pedida[1].start_utc.astimezone(tz))
+            return {
+                "ok": True,
+                "fecha": fecha,
+                "horas_primero": True,
+                "hora_libre": True,
+                "hora": hora,
+                "servicios_validos": servicios,
+                "instrucciones": (
+                    f"Las {hora} SÍ están libres. En UNA frase corta díselo y pregúntale qué servicio "
+                    "quiere, nombrando los de `servicios_validos`. NO reserves todavía y no llames "
+                    "show_services. Cuando conteste, llama propose_slots con fecha y ese servicio."
                 ),
             }
         menu = False
@@ -2660,21 +2687,30 @@ class ToolRuntime:
         nombre = (self._nombre_guardado or "").split()
         hola = f"¡Hola de nuevo, {nombre[0]}! 👋" if nombre else "¡Hola de nuevo! 👋"
         try:
-            return bool(await self._mandar_enlace(hola))
+            return bool(await self._mandar_enlace(hola, servicios=True))
         except CrmError:
             return False  # pausada o sin ventana: lo resuelve el camino de siempre
 
-    async def _mandar_enlace(self, saludo: str | None = None) -> dict[str, Any] | None:
+    async def _mandar_enlace(
+        self, saludo: str | None = None, *, servicios: bool = False, forzar: bool = False
+    ) -> dict[str, Any] | None:
         """Kora: el botón «Agendar cita», una vez por pedido; None = sigue por el chat.
 
         No va a quien ya dijo un día o una hora (se le agenda de una vez), ni a
-        quien pregunta por precios, el menú o el horario de atención.
+        quien pregunta el horario de atención. Con `servicios` (el modelo iba a
+        mandar la lista) se repite si vuelve a saludar, y al que pregunta por
+        servicios o precios le van los precios arriba del botón.
         """
+        if self._enlace_ahora:
+            return self._enlace_ahora
         textos = self._textos_cliente
         if not self._pagina or self._cita_activa or self.cancelacion or not textos:
             return None
         ultimo = _sin_acentos(textos[-1] or "")
-        otra_vez = cita_pagina.pide_enlace(ultimo)
+        precios = servicios and bool(_PIDE_PRECIOS.search(ultimo))
+        otra_vez = precios or forzar or cita_pagina.pide_enlace(ultimo) or (
+            servicios and bool(_SOLO_SALUDO.match(ultimo))
+        )
         if not otra_vez:
             if self._enlace_enviado or self.servicios_mostrados or self.lista_enviada:
                 return None
@@ -2686,7 +2722,7 @@ class ToolRuntime:
                 return None
         try:
             texto = await self._ctx.crm.mandar_enlace(
-                self._crm_conv_id, cita_pagina.solo_saludo(saludo)
+                self._crm_conv_id, cita_pagina.solo_saludo(saludo), precios=precios
             )
         except CrmError as exc:
             if isinstance(exc, CrmConflict) and exc.code in ("ai_paused", "window_closed"):
@@ -2698,12 +2734,45 @@ class ToolRuntime:
         self._enlace_enviado = True
         self.textos_enviados.append(f"{texto}\n{cita_pagina.MARCA_ENLACE}")
         self.callar_respuesta = True
-        return {
+        self._enlace_ahora = {
             "ok": True,
             "enlace_enviado": True,
             "instrucciones": (
                 "Ya le llegó tu saludo (si lo mandaste) y el botón «Agendar cita» para apartar su "
                 "cita en la página. No escribas nada más y no llames otra herramienta."
+            ),
+        }
+        return self._enlace_ahora
+
+    async def _en_vez_de_lista(self, saludo: str | None = None, servicios: list[str] | None = None) -> dict[str, Any]:
+        """Kora: lo que va donde antes salía la lista «Ver servicios».
+
+        El botón, si no lo ha recibido y no pidió una hora; si ya va agendando
+        por el chat, el modelo le pregunta el servicio en una frase.
+        """
+        textos = [t or "" for t in (self._textos_elegidos() if self._textos_platica is None else self._textos_platica)]
+        horario = self._horario_en_conocimiento()
+        con_hora = self._quiere_ya() or any(_pidio_hora(t) for t in textos)
+        if not self._enlace_enviado and not con_hora and not horario:
+            enlace = await self._mandar_enlace(saludo, servicios=True, forzar=True)
+            if enlace:
+                return enlace
+        self._pregunto_servicio = True
+        validos = servicios or await self._servicios_del_catalogo()
+        return {
+            "ok": True,
+            "falta_servicio": True,
+            "servicios_validos": validos,
+            "instrucciones": (
+                (
+                    "Preguntó el horario de atención: contéstale con lo que dice el conocimiento del "
+                    "negocio y no le preguntes nada más."
+                    if horario
+                    else "En UNA frase corta pregúntale qué servicio quiere, nombrando los de `servicios_validos`"
+                    + (", y dile que con eso revisas si hay lugar ahorita (NO se lo prometas)" if self._quiere_ya() else "")
+                    + ". Cuando conteste, llama propose_slots con ese servicio."
+                )
+                + " Aquí ya NO hay lista ni botón «Ver servicios»: no le digas que toque nada ni llames show_services otra vez."
             ),
         }
 
@@ -2891,7 +2960,7 @@ class ToolRuntime:
         aviso = await self._avisar_cita_activa()
         if aviso:
             return aviso
-        enlace = await self._mandar_enlace(saludo)
+        enlace = await self._mandar_enlace(saludo, servicios=True)
         if enlace:
             return enlace
         if not servicio and self._pregunta_horas():
@@ -2968,7 +3037,7 @@ class ToolRuntime:
         aviso = await self._avisar_cita_activa()
         if aviso:
             return aviso
-        enlace = await self._mandar_enlace(saludo)
+        enlace = await self._mandar_enlace(saludo, servicios=True)
         if enlace:
             return enlace
         if not recurso and not self.servicios_mostrados and self._pregunta_horas():
@@ -3007,6 +3076,8 @@ class ToolRuntime:
                         "mandes la lista de servicios ni le preguntes el servicio."
                     )
                     return huecos
+        if self._sin_menu:
+            return await self._en_vez_de_lista(saludo)
         try:
             result = await self._ctx.crm.mostrar_servicios(self._crm_conv_id, recurso, saludo)
         except CrmConflict as exc:
