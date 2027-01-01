@@ -13,6 +13,7 @@ from __future__ import annotations
 import base64
 import asyncio
 import logging
+import re
 import os
 import sys
 from pathlib import Path
@@ -70,6 +71,25 @@ def _honest_failure(msg: InboundMessage) -> MediaPart:
     )
 
 
+_DIA_Y_HORA_PEGADOS = re.compile(
+    r"\b((?:lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo),?) "
+    r"((?:[1-9]|1[0-2]|una|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce)"
+    r"(?::\d{2}| y (?:media|cuarto))?) ((?:de|a|por) la (?:ma[nñ]ana|tarde|noche))\b",
+    re.IGNORECASE,
+)
+
+
+def con_a_las(texto: str) -> str:
+    """«el lunes 4 de la tarde» → «el lunes a las 4 de la tarde».
+
+    Kora (1 ene, en vivo): el lunes ERA 4 de enero; se tomó por la fecha y se perdió la
+    hora. Con «de la tarde» detrás, el número siempre es la hora.
+    """
+    return _DIA_Y_HORA_PEGADOS.sub(
+        lambda m: f"{m[1]} {'a la' if re.match(r'(?:1|una)(?![0-9])', m[2], re.I) else 'a las'} {m[2]} {m[3]}", texto
+    )
+
+
 async def _audio(ctx: AppContext, msg: InboundMessage) -> MediaPart:
     if not msg.media_id:
         return _honest_failure(msg)
@@ -81,8 +101,11 @@ async def _audio(ctx: AppContext, msg: InboundMessage) -> MediaPart:
     transcript = await ctx.llm.transcribe(
         data, mime_clean, filename=f"nota-de-voz.{ext}"
     )
+    if "[sin voz]" in transcript.lower():
+        logger.info("media: la nota de voz no trae voz o no se entiende")
+        return _honest_failure(msg)
     kind = "Nota de voz" if msg.media_voice else "Audio"
-    return MediaPart(text=f"[{kind} del lead, transcrita]: {transcript}")
+    return MediaPart(text=f"[{kind} del lead, transcrita]: {con_a_las(transcript)}")
 
 
 async def _image(ctx: AppContext, msg: InboundMessage) -> MediaPart:

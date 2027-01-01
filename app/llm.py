@@ -208,6 +208,7 @@ class OpenAiLlm:
             try:
                 resp = await self._chat(
                     model=self._transcribe_model,
+                    temperature=0,
                     messages=[
                         {
                             "role": "user",
@@ -215,10 +216,16 @@ class OpenAiLlm:
                                 {
                                     "type": "text",
                                     "text": (
-                                        "Transcribe este audio al español. "
-                                        "Responde SOLO con la transcripción "
-                                        "literal, sin comillas, sin comentarios "
-                                        "y sin responder a lo que dice."
+                                        # Kora (1 ene, medido con audios reales): sin contexto oía
+                                        # «martes» o «las 2:4»; con un ejemplo de cita, inventaba
+                                        # citas en un audio en silencio. No lo cambies sin medir.
+                                        "Transcribe este audio al español. Responde SOLO con la "
+                                        "transcripción literal, sin comillas, sin comentarios y sin "
+                                        "responder a lo que dice. Es una nota de voz de WhatsApp de "
+                                        "un cliente a un negocio de Guatemala; puede mencionar un "
+                                        "día de la semana y una hora («a las…»). No agregues ni "
+                                        "completes nada que no se oiga. Si nadie habla o no se "
+                                        "entiende, responde solo: [sin voz]."
                                     ),
                                 },
                                 {
